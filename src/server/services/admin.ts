@@ -54,6 +54,8 @@ export interface MemberInput {
   votingRight?: boolean;
   /** «Участвует в автоматическом распределении» исполнителей. По умолчанию — да. */
   inRotation?: boolean;
+  /** «Получает рассылку голосования». Голос участника учитывается в составе независимо от рассылки. */
+  voteMail?: boolean;
 }
 
 export async function upsertMember(user: SessionUser, input: MemberInput) {
@@ -90,6 +92,7 @@ export async function upsertMember(user: SessionUser, input: MemberInput) {
       status: input.status,
       votingRight: input.votingRight !== false,
       inRotation: input.inRotation !== false,
+      voteMail: input.voteMail !== false,
     };
 
     if (input.id) {
@@ -292,7 +295,7 @@ export async function recordMailSyncRequest(user: SessionUser, accountId: string
  * со своей записью в журнале; существующий участник находится по адресу и обновляется.
  * Роли из таблицы добавляются к уже имеющимся, не отнимаются.
  */
-export async function importMembers(user: SessionUser, input: { rows: { fullName: string; firstName: string; patronymic: string | null; email: string; collegium: string | null; roles: OrgRole[] }[]; emailsConfirmed: boolean }) {
+export async function importMembers(user: SessionUser, input: { rows: { fullName: string; firstName: string; patronymic: string | null; email: string; collegium: string | null; roles: OrgRole[]; votingRight?: boolean; inRotation?: boolean; voteMail?: boolean }[]; emailsConfirmed: boolean }) {
   const results: { email: string; ok: boolean; error?: string; created?: boolean }[] = [];
   for (const r of input.rows) {
     const existing = await db.query.users.findFirst({ where: and(eq(schema.users.organizationId, user.orgId), eq(sql`lower(${schema.users.email})`, r.email.toLowerCase())) });
@@ -309,6 +312,10 @@ export async function importMembers(user: SessionUser, input: { rows: { fullName
       collegium: r.collegium ?? existing?.collegium ?? null,
       roles: [...new Set([...currentRoles, ...r.roles])],
       status: "active",
+      // Флаги из таблицы; если столбца нет — сохраняются текущие значения участника.
+      votingRight: r.votingRight ?? existing?.votingRight ?? true,
+      inRotation: r.inRotation ?? existing?.inRotation ?? true,
+      voteMail: r.voteMail ?? existing?.voteMail ?? true,
     });
     results.push(res.ok ? { email: r.email, ok: true, created: !existing } : { email: r.email, ok: false, error: res.error });
   }

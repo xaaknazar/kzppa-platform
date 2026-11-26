@@ -45,7 +45,12 @@ export function ImportForm() {
                     <td className="py-2 pr-3">{r.fullName || "—"}<span className="block text-[12px] text-ink-3">{r.collegium}</span></td>
                     <td className="py-2 pr-3">{[r.firstName, r.patronymic].filter(Boolean).join(" ") || "—"}</td>
                     <td className="py-2 pr-3">{r.email || "—"}</td>
-                    <td className="py-2 pr-3">{r.roles.map((x) => ROLE_LABELS[x] ?? x).join(", ")}</td>
+                    <td className="py-2 pr-3">
+                      {r.roles.map((x) => ROLE_LABELS[x] ?? x).join(", ")}
+                      {(r.votingRight === false || r.inRotation === false || r.voteMail === false) && (
+                        <span className="block text-[12px] text-ink-3">{[r.votingRight === false && "без права голоса", r.inRotation === false && "вне очереди распределения", r.voteMail === false && "без рассылки голосования"].filter(Boolean).join(", ")}</span>
+                      )}
+                    </td>
                     <td className="py-2">{r.errors.length ? <span className="text-bad">{r.errors.join("; ")}</span> : <Badge tone="ok">Готово</Badge>}</td>
                   </tr>
                 ))}
@@ -67,7 +72,7 @@ export function ImportForm() {
               onClick={() =>
                 start(async () => {
                   setError(null);
-                  const r = await importMembersAction({ rows: valid.map(({ fullName, firstName, patronymic, email, collegium, roles }) => ({ fullName, firstName, patronymic, email, collegium, roles })), emailsConfirmed: confirmed });
+                  const r = await importMembersAction({ rows: valid.map(({ fullName, firstName, patronymic, email, collegium, roles, votingRight, inRotation, voteMail }) => ({ fullName, firstName, patronymic, email, collegium, roles, votingRight, inRotation, voteMail })), emailsConfirmed: confirmed });
                   if (r.ok) setResult(r.data ?? []);
                   else setError(r.error);
                 })

@@ -8,6 +8,7 @@ import {
   approvePackageAction,
   assignExecutorAction,
   chooseFinalRouteAction,
+  broadcastVotingAction,
   closeVotingAction,
   editAssignmentLetterAction,
   openVotingAction,
@@ -17,7 +18,9 @@ import {
   rejectAssignmentAction,
   rejectPackageAction,
   resolveUnknownSendAction,
+  startNewRoundAction,
   resubmitAssignmentAction,
+  sendPackagePreviewAction,
   updateCaseFieldsAction,
   updatePackageFilesAction,
   type ActionResult,
@@ -306,18 +309,26 @@ export function PreapprovePanel({ caseId, cycleId, version, drafts }: { caseId: 
 
 /* ───────── Обсуждение и голосование (FLOW-05) ───────── */
 
-export function OpenVotingForm({ caseId, cycleId, version, materials }: { caseId: string; cycleId: string; version: number; materials: { id: string; name: string }[] }) {
+export function OpenVotingForm({ caseId, cycleId, version, materials, round }: { caseId: string; cycleId: string; version: number; materials: { id: string; name: string }[]; round: number }) {
   const { pending, error, run } = useAction();
-  const [closes, setCloses] = useState(() => {
-    const d = new Date(Date.now() + 3 * 86400_000);
-    d.setMinutes(0, 0, 0);
-    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  });
+  const [testFirst, setTestFirst] = useState(true);
+  const [hours, setHours] = useState("24");
   const [picked, setPicked] = useState<string[]>(materials.map((m) => m.id));
   return (
-    <Section title="Открыть обсуждение и голосование">
-      <p className="mb-4 text-[13.5px] text-ink-3">Будут зафиксированы версия проекта, выбранные материалы и состав комиссии на сегодня. Члены получат доступ только к папке этого обсуждения, корень дела им не откроется.</p>
-      <Field label="Окончание голосования"><Input type="datetime-local" value={closes} onChange={(e) => setCloses(e.target.value)} /></Field>
+    <Section title={round > 1 ? `Открыть голосование — ${round}-й тур` : "Открыть обсуждение и голосование"}>
+      <p className="mb-4 text-[13.5px] text-ink-3">Будут зафиксированы версия проекта, выбранные материалы и состав комиссии на сегодня. Каждый член получит персональную ссылку: проект, материалы и голосование открываются по ней без входа.</p>
+      <fieldset className="space-y-2">
+        <legend className="sr-only">Порядок рассылки</legend>
+        <label className="flex items-start gap-3 rounded-md border border-line p-3 has-[:checked]:border-petrol has-[:checked]:bg-petrol-50">
+          <input type="radio" className="mt-1" checked={testFirst} onChange={() => setTestFirst(true)} />
+          <span><span className="block text-[14px] font-medium text-ink">Сначала проверочное письмо мне</span><span className="text-[13px] text-ink-3">Письмо уходит только председателю. После проверки — кнопка «Разослать всем»; срок отсчитывается от рассылки.</span></span>
+        </label>
+        <label className="flex items-start gap-3 rounded-md border border-line p-3 has-[:checked]:border-petrol has-[:checked]:bg-petrol-50">
+          <input type="radio" className="mt-1" checked={!testFirst} onChange={() => setTestFirst(false)} />
+          <span><span className="block text-[14px] font-medium text-ink">Сразу разослать всем</span><span className="text-[13px] text-ink-3">Письма уходят всем членам с отметкой «Получает рассылку голосования».</span></span>
+        </label>
+      </fieldset>
+      {!testFirst && <div className="mt-3 max-w-[220px]"><Field label="Срок голосования, часов"><Input inputMode="numeric" value={hours} onChange={(e) => setHours(e.target.value.replace(/\D/g, ""))} /></Field></div>}
       {materials.length > 0 && (
         <fieldset className="mt-4 space-y-1.5">
           <legend className="mb-1 text-[13px] font-medium text-ink-2">Материалы для ознакомления</legend>
@@ -331,9 +342,65 @@ export function OpenVotingForm({ caseId, cycleId, version, materials }: { caseId
       )}
       <Err error={error} />
       <div className="mt-4">
-        <Button disabled={pending} onClick={() => run(() => openVotingAction({ caseId, cycleId, closesAt: new Date(closes).toISOString(), materialVersionIds: picked, expectedVersion: version }))}>
-          {pending ? "Открываем…" : "Открыть голосование"}
+        <Button disabled={pending} onClick={() => run(() => openVotingAction({ caseId, cycleId, testFirst, hours: Number(hours) || 24, materialVersionIds: picked, expectedVersion: version }))}>
+          {pending ? "Открываем…" : testFirst ? "Открыть и отправить письмо мне" : "Открыть и разослать всем"}
         </Button>
+      </div>
+    </Section>
+  );
+}
+
+export function BroadcastPanel({ caseId, cycleId, version, chairLink, chairSent }: { caseId: string; cycleId: string; version: number; chairLink: string | null; chairSent: boolean }) {
+  const { pending, error, run } = useAction();
+  const [hours, setHours] = useState("24");
+  return (
+    <Section title="Проверка письма председателем">
+      <p className="text-[13.5px] text-ink-2">
+        {chairSent ? "Проверочное письмо отправлено на ваш адрес — такое же получат все члены." : "Проверочное письмо отправляется на ваш адрес."} Откройте его и страницу голосования; если всё верно — разошлите всем.
+        {chairLink && (
+          <>
+            {" "}
+            <a className="text-petrol underline" href={chairLink} target="_blank" rel="noopener noreferrer">Открыть мою страницу голосования</a>
+          </>
+        )}
+      </p>
+      <div className="mt-3 max-w-[220px]"><Field label="Срок голосования, часов" hint="Отсчёт — с момента рассылки"><Input inputMode="numeric" value={hours} onChange={(e) => setHours(e.target.value.replace(/\D/g, ""))} /></Field></div>
+      <Err error={error} />
+      <div className="mt-4">
+        <Button variant="seal" disabled={pending} onClick={() => run(() => broadcastVotingAction({ caseId, cycleId, hours: Number(hours) || 24, expectedVersion: version }))}>
+          {pending ? "Рассылаем…" : "Разослать всем"}
+        </Button>
+      </div>
+    </Section>
+  );
+}
+
+export function NewRoundPanel({ caseId, cycleId, version, nextNumber, canReuse }: { caseId: string; cycleId: string; version: number; nextNumber: number; canReuse: boolean }) {
+  const { pending, error, run } = useAction();
+  const [open, setOpen] = useState(false);
+  const [basis, setBasis] = useState("");
+  const [reuse, setReuse] = useState(false);
+  if (!open)
+    return (
+      <div>
+        <Button variant="secondary" onClick={() => setOpen(true)}>Открыть {nextNumber}-й тур голосования</Button>
+      </div>
+    );
+  return (
+    <Section title={`${nextNumber}-й тур голосования`}>
+      <p className="text-[13.5px] text-ink-3">Новый цикл в том же деле: протокол и голоса прошлого тура сохраняются. Исполнитель присылает новый проект на почту комиссии — он будет приобщён к новому туру; затем предварительное одобрение и новые персональные ссылки.</p>
+      <div className="mt-3"><Field label="Основание (например: не набрано большинство; замечания членов комиссии)"><Textarea rows={2} value={basis} onChange={(e) => setBasis(e.target.value)} /></Field></div>
+      {canReuse && (
+        <label className="mt-3 flex items-center gap-2 text-[13.5px]">
+          <input type="checkbox" checked={reuse} onChange={(e) => setReuse(e.target.checked)} /> Поставить на голосование прежний текст проекта (без новой редакции)
+        </label>
+      )}
+      <Err error={error} />
+      <div className="mt-4 flex gap-2">
+        <Button disabled={pending || basis.trim().length < 5} onClick={() => run(() => startNewRoundAction({ caseId, cycleId, basis, reuseDraft: reuse, expectedVersion: version }))}>
+          {pending ? "Открываем…" : "Открыть новый тур"}
+        </Button>
+        <Button variant="secondary" disabled={pending} onClick={() => setOpen(false)}>Отмена</Button>
       </div>
     </Section>
   );
@@ -576,11 +643,11 @@ export function PreparePackageForm({ caseId, cycleId, lang, langMismatch, sugges
   const { pending, error, run } = useAction();
   const key = useKey();
   const [l, setL] = useState<"ru" | "kk" | "">(lang ?? "");
-  const [picked, setPicked] = useState<string[]>(suggestions.map((s) => s.id));
-  const [purpose, setPurpose] = useState("");
+  const [picked, setPicked] = useState<string[]>([]);
+  const [extra, setExtra] = useState("");
   return (
     <Section title="Подготовить комплект в РКА">
-      <p className="mb-4 text-[13.5px] text-ink-3">Платформа зарезервирует исходящий номер, сформирует сопроводительное письмо в Word и опись. Отправка — только после вашего согласия на весь комплект.</p>
+      <p className="mb-4 text-[13.5px] text-ink-3">Платформа зарезервирует исходящий номер и сформирует сопроводительное письмо по образцу Комиссии (PDF и Word): итоги голосования, «Приложение: заключение № … — на N л.». В РКА уходят PDF письма и PDF заключения с QR. Сначала можно отправить комплект себе на проверку; в РКА — только после вашего согласия.</p>
       {langMismatch && <div className="mb-4"><Notice tone="warn" title="Язык заключения отличается от языка обращения">Сопроводительное письмо по правилу готовится на языке обращения. Выберите язык явно.</Notice></div>}
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Язык сопроводительного письма">
@@ -590,13 +657,15 @@ export function PreparePackageForm({ caseId, cycleId, lang, langMismatch, sugges
             <option value="kk">Қазақша</option>
           </Select>
         </Field>
-        <Field label="Назначение отправки" hint="Необязательно; по умолчанию стандартная формулировка">
-          <Input value={purpose} onChange={(e) => setPurpose(e.target.value)} />
+      </div>
+      <div className="mt-4">
+        <Field label="Дополнительный абзац письма" hint="Необязательно. Встанет после абзаца с итогами голосования (например, ответ на запрос РКА)">
+          <Textarea rows={3} value={extra} onChange={(e) => setExtra(e.target.value)} />
         </Field>
       </div>
       <fieldset className="mt-4 space-y-1.5">
-        <legend className="mb-1 text-[13px] font-medium text-ink-2">Приложения исполнителя (Word)</legend>
-        {suggestions.length === 0 && <p className="text-[13px] text-ink-3">Связанных проектов в формате Word нет — это не мешает отправке.</p>}
+        <legend className="mb-1 text-[13px] font-medium text-ink-2">Дополнительно приложить Word исполнителя (обычно не нужно)</legend>
+        {suggestions.length === 0 && <p className="text-[13px] text-ink-3">Связанных проектов в формате Word нет.</p>}
         {suggestions.map((s) => (
           <label key={s.id} className="flex items-center gap-2 text-[13.5px]">
             <input type="checkbox" checked={picked.includes(s.id)} onChange={(e) => setPicked(e.target.checked ? [...picked, s.id] : picked.filter((x) => x !== s.id))} />
@@ -605,7 +674,7 @@ export function PreparePackageForm({ caseId, cycleId, lang, langMismatch, sugges
         ))}
       </fieldset>
       <Err error={error} />
-      <div className="mt-4"><Button disabled={pending || !l} onClick={() => run(() => prepareRkaPackageAction({ caseId, cycleId, includeDraftVersionIds: picked, lang: l || null, purpose, idempotencyKey: key }))}>{pending ? "Готовим комплект…" : "Подготовить комплект"}</Button></div>
+      <div className="mt-4"><Button disabled={pending || !l} onClick={() => run(() => prepareRkaPackageAction({ caseId, cycleId, includeDraftVersionIds: picked, lang: l || null, extraParagraph: extra, idempotencyKey: key }))}>{pending ? "Готовим комплект…" : "Подготовить комплект"}</Button></div>
     </Section>
   );
 }
@@ -615,6 +684,7 @@ export function PackagePanel({ caseId, outgoing: o, draftOptions, included, lang
   const key = useKey();
   const [picked, setPicked] = useState<string[]>(included);
   const [reject, setReject] = useState<string | null>(null);
+  const [previewSent, setPreviewSent] = useState(false);
   const changed = picked.length !== included.length || picked.some((x) => !included.includes(x));
   return (
     <div className="rounded-lg border border-seal/40 bg-seal-50/40 p-4">
@@ -656,9 +726,13 @@ export function PackagePanel({ caseId, outgoing: o, draftOptions, included, lang
           <Button variant="seal" disabled={pending || changed} onClick={() => run(() => approvePackageAction({ caseId, outgoingId: o.id, shownHash: o.hash, idempotencyKey: key }))}>
             {pending ? "Согласуем и направляем…" : "Согласовать комплект и направить в РКА"}
           </Button>
+          <Button variant="secondary" disabled={pending} onClick={() => run(() => sendPackagePreviewAction({ caseId, outgoingId: o.id }), () => setPreviewSent(true))}>
+            Отправить мне на проверку
+          </Button>
           <Button variant="ghost" onClick={() => setReject("")}>Отклонить</Button>
         </div>
       )}
+      {previewSent && <p className="mt-2 text-[13px] text-ok">Проверочное письмо с теми же вложениями отправлено на ваш адрес. В РКА ничего не ушло.</p>}
       <p className="mt-3 text-[12.5px] text-ink-3">Согласие относится к этой версии комплекта. Изменение адресата, текста или файлов потребует повторного согласия. CMS и служебные журналы в письмо не входят.</p>
     </div>
   );

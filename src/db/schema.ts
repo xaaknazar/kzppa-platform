@@ -60,6 +60,7 @@ export const users = pgTable(
     status: text("status").notNull().default("active"),
     votingRight: boolean("voting_right").notNull().default(true), // «Право голоса»
     inRotation: boolean("in_rotation").notNull().default(true), // «Участвует в автоматическом распределении»
+    voteMail: boolean("vote_mail").notNull().default(true), // «Получает рассылку голосования» (голос учитывается в составе в любом случае)
     createdAt: created(),
   },
   (t) => [uniqueIndex("users_org_email").on(t.organizationId, t.email)],
@@ -321,6 +322,7 @@ export const cycles = pgTable(
     caseId: uuid("case_id").notNull().references(() => cases.id),
     number: integer("number").notNull(),
     parentCycleId: uuid("parent_cycle_id"),
+    roundOf: uuid("round_of"), // повторный тур: первый цикл этого рассмотрения (поручение и исполнитель — оттуда)
     supplementary: boolean("supplementary").notNull().default(false),
     basis: text("basis"),
     state: text("state").notNull().default("preparation"), // preparation | preapproved | voting | closed | finalized
@@ -335,6 +337,7 @@ export const cycles = pgTable(
     discussionNotifiedAt: ts("discussion_notified_at"),
     openedAt: ts("opened_at"),
     closesAt: ts("closes_at"),
+    broadcastAt: ts("broadcast_at"), // «Разослать всем»: с этого момента отсчитывается срок голосования
     closedAt: ts("closed_at"),
     earlyCloseBasis: text("early_close_basis"),
     tally: jsonb("tally"),

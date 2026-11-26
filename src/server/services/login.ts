@@ -6,6 +6,7 @@ import { audit } from "../audit";
 import { env } from "../env";
 import { safeEqual } from "../crypto";
 import { getMailAdapter, getPrimaryAccount } from "@/integrations/mail";
+import { provisionBootstrapUser } from "./bootstrap";
 
 /**
  * SEC-02. Вход по одноразовому коду, который платформа отправляет с почты комиссии.
@@ -30,7 +31,9 @@ export async function requestLoginCode(email: string): Promise<RequestCodeResult
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) return { ok: false, error: "Укажите адрес электронной почты" };
   const adapter = getMailAdapter();
   if (adapter.mode !== "gmail") return { ok: false, error: "Почта комиссии не подключена, коды входа не отправляются. Администратор может войти по ключу развёртывания." };
-  const u = await findUserByEmail(clean);
+  let u = await findUserByEmail(clean);
+  // Первичный доступ председателя: участник создаётся при первом запросе кода с его адреса.
+  if (!u && (await provisionBootstrapUser(clean))) u = await findUserByEmail(clean);
   if (!u) return { ok: true }; // не раскрываем, есть ли адрес в составе
   const account = await getPrimaryAccount(u.organizationId);
   if (!account || !["connected", "up_to_date", "syncing", "delayed"].includes(account.state)) {

@@ -19,7 +19,9 @@ import {
   AssignForm,
   AssignmentReview,
   CaseFieldsEditor,
+  BroadcastPanel,
   ClosePanel,
+  NewRoundPanel,
   FinalRoutePanel,
   ApproveFinalPanel,
   OpenVotingForm,
@@ -73,15 +75,23 @@ export default async function CasePage({ params, searchParams }: { params: Promi
   const base = `/cases/${caseId}${sp.cycle ? `?cycle=${sp.cycle}` : ""}`;
   // FLOW-13: приглашение, доставка и открытие ссылки — отдельные от голоса события.
   const canSeeRoot = can(u.principal, "case.read_root", { caseId: kase.id });
-  const invRows = canSeeRoot ? await db.select({ sentAt: schema.voteInvitations.sentAt, openedAt: schema.voteInvitations.openedAt, deliveryState: schema.voteInvitations.deliveryState }).from(schema.voteInvitations).where(eq(schema.voteInvitations.cycleId, cycle.id)) : [];
-  const inv = { total: invRows.length, sent: invRows.filter((r) => r.sentAt).length, opened: invRows.filter((r) => r.openedAt).length, pending: invRows.filter((r) => r.deliveryState === "pending").length };
+  const invRows = canSeeRoot
+    ? await db
+        .select({ memberId: schema.voteInvitations.memberId, token: schema.voteInvitations.token, sentAt: schema.voteInvitations.sentAt, openedAt: schema.voteInvitations.openedAt, deliveryState: schema.voteInvitations.deliveryState })
+        .from(schema.voteInvitations)
+        .where(eq(schema.voteInvitations.cycleId, cycle.id))
+    : [];
+  const inv = { total: invRows.length, sent: invRows.filter((r) => r.sentAt).length, opened: invRows.filter((r) => r.openedAt).length, pending: invRows.filter((r) => r.deliveryState === "pending" && (cycle.broadcastAt || r.memberId === u.id)).length };
+  const myInv = invRows.find((r) => r.memberId === u.id);
+  const chairLink = myInv ? `/p/${myInv.token}` : null;
+  const nextRound = Math.max(...d.cycles.map((c) => c.number)) + 1;
   const cycleDocs = d.documents.filter((x) => x.d.cycleId === cycle.id || (x.d.cycleId === null && d.cycles.length === 1));
   const drafts = cycleDocs.filter((x) => x.d.category === "draft");
   const card = d.cards.find((c) => c.cycleId === cycle.id);
   const pdf = card ? d.documents.find((x) => x.v.id === card.documentVersionId) : undefined;
   const signs = d.signs.filter((s) => s.documentVersionId === card?.documentVersionId);
   const pkg = [...d.outgoings].reverse().find((o) => o.kind === "rka_package" && o.cycleId === cycle.id);
-  const cycleAssignments = d.assignments.filter((a) => a.cycleId === cycle.id || d.cycles.length === 1);
+  const cycleAssignments = d.assignments.filter((a) => a.cycleId === cycle.id || (!!cycle.roundOf && a.cycleId === cycle.roundOf) || d.cycles.length === 1);
   const activeAssignment = [...cycleAssignments].reverse()[0];
   const t = cycle.tally as Tally | null;
   const finalVersion = cycle.finalVersionId ? d.documents.find((x) => x.v.id === cycle.finalVersionId) : undefined;
@@ -150,7 +160,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                   Передача дела исполнителю заблокирована до сохранения всех вложений или их исключения с основанием.
                 </Notice>
               )}
-              <NextStep {...{ d, cycle, chair, kase, executors, suggestedExecutorId, activeAssignment, drafts, t, finalVersion, card, pdf, signs, pkg, suggested, langMismatch: !!langMismatch, name }} />
+              <NextStep {...{ d, cycle, chair, kase, executors, suggestedExecutorId, activeAssignment, drafts, t, finalVersion, card, pdf, signs, pkg, suggested, langMismatch: !!langMismatch, name, chairLink, chairSent: !!myInv?.sentAt, nextRound }} />
               <Section title="Сведения об обращении">
                 <KV
                   items={[
@@ -334,6 +344,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
               </Section>
             )}
             {cycle.state === "voting" && <VoteProgress d={d} cycleId={cycle.id} />}
+            {cycle.state === "voting" && chair && <VoteRoster d={d} cycleId={cycle.id} inv={invRows} broadcast={!!cycle.broadcastAt} />}
             <Section title="Проекты заключения">{drafts.length ? <DocTable items={drafts} cycles={d.cycles} /> : <p className="text-[14px] text-ink-3">Проект ещё не поступил от исполнителя.</p>}</Section>
           </div>
         )}
@@ -476,12 +487,15 @@ function NextStep(p: {
   suggested: Awaited<ReturnType<typeof suggestAttachments>>;
   langMismatch: boolean;
   name: (id?: string | null) => string;
+  chairLink: string | null;
+  chairSent: boolean;
+  nextRound: number;
 }) {
   const { d, cycle, chair, kase, activeAssignment: a, drafts, t, card, pdf, signs, pkg } = p;
   const lastSign = signs[signs.length - 1];
 
   // Назначение исполнителя
-  if (!a || (cycle.supplementary && !d.assignments.some((x) => x.cycleId === cycle.id))) {
+  if (!a || (cycle.supplementary && !d.assignments.some((x) => x.cycleId === cycle.id || (!!cycle.roundOf && x.cycleId === cycle.roundOf)))) {
     return chair ? (
       <AssignForm caseId={kase.id} lang={kase.lang as "ru" | "kk" | null} blocked={!d.completeness.complete} members={p.executors.map((x) => ({ id: x.id, name: x.fullName, ready: !!x.firstName }))} suggestedId={p.suggestedExecutorId} />
     ) : (
@@ -504,14 +518,30 @@ function NextStep(p: {
     return chair ? <PreapprovePanel caseId={kase.id} cycleId={cycle.id} version={cycle.version} drafts={drafts.map((x) => ({ id: x.v.id, name: x.v.filename ?? x.d.title, at: x.v.createdAt.toISOString(), sha: x.v.sha256 ?? "" }))} /> : <Notice title="Проект на предварительной проверке председателя" />;
   }
   if (cycle.state === "preapproved") {
-    return chair ? <OpenVotingForm caseId={kase.id} cycleId={cycle.id} version={cycle.version} materials={d.documents.filter((x) => ["incoming_original", "supplement"].includes(x.d.category)).map((x) => ({ id: x.v.id, name: x.v.filename ?? x.d.title }))} /> : <Notice title="Проект предварительно одобрен — ожидается открытие голосования" />;
+    return chair ? <OpenVotingForm caseId={kase.id} cycleId={cycle.id} version={cycle.version} round={cycle.number} materials={d.documents.filter((x) => ["incoming_original", "supplement"].includes(x.d.category)).map((x) => ({ id: x.v.id, name: x.v.filename ?? x.d.title }))} /> : <Notice title="Проект предварительно одобрен — ожидается открытие голосования" />;
   }
   if (cycle.state === "voting") {
-    return chair ? <ClosePanel caseId={kase.id} cycleId={cycle.id} version={cycle.version} closesAt={cycle.closesAt?.toISOString() ?? null} /> : <Notice title="Идёт голосование" />;
+    if (!chair) return <Notice title="Идёт голосование" />;
+    if (!cycle.broadcastAt) return <BroadcastPanel caseId={kase.id} cycleId={cycle.id} version={cycle.version} chairLink={p.chairLink} chairSent={p.chairSent} />;
+    return <ClosePanel caseId={kase.id} cycleId={cycle.id} version={cycle.version} closesAt={cycle.closesAt?.toISOString() ?? null} />;
   }
   if (cycle.state === "closed" && !cycle.finalRoute) {
-    if (t?.outcome !== "accepted") return <Notice tone="warn" title={t ? OUTCOME_LABEL[t.outcome] : "Протокол не сформирован"}>{t?.outcome === "undetermined" ? "Правило определения решения не зафиксировано. Укажите его по Положению в администрировании; прошлые протоколы при этом не пересчитываются. Для нового рассмотрения откройте новый цикл." : "Продолжение возможно только через новый цикл рассмотрения."}</Notice>;
-    return chair ? <FinalRoutePanel caseId={kase.id} cycleId={cycle.id} version={cycle.version} /> : <Notice title="Председатель выбирает маршрут финализации" />;
+    const round = chair && kase.currentCycleId === cycle.id ? <NewRoundPanel caseId={kase.id} cycleId={cycle.id} version={cycle.version} nextNumber={p.nextRound} canReuse={!!cycle.draftVersionId} /> : null;
+    if (t?.outcome !== "accepted")
+      return (
+        <div className="space-y-4">
+          <Notice tone="warn" title={t ? OUTCOME_LABEL[t.outcome] : "Протокол не сформирован"}>{t?.outcome === "undetermined" ? "Правило определения решения не зафиксировано. Укажите его по Положению в администрировании; прошлые протоколы при этом не пересчитываются. Для нового рассмотрения откройте новый тур." : "Продолжение возможно через новый тур голосования в этом деле."}</Notice>
+          {round}
+        </div>
+      );
+    return chair ? (
+      <div className="space-y-4">
+        <FinalRoutePanel caseId={kase.id} cycleId={cycle.id} version={cycle.version} />
+        {round}
+      </div>
+    ) : (
+      <Notice title="Председатель выбирает маршрут финализации" />
+    );
   }
   if (cycle.state === "closed" && cycle.finalRoute && !cycle.approvedAt) {
     if (cycle.finalRoute === "rework" && (!cycle.finalVersionId || cycle.finalVersionId === cycle.draftVersionId)) {
@@ -544,7 +574,50 @@ function VoteProgress({ d, cycleId }: { d: D; cycleId: string }) {
       <div className="h-2 overflow-hidden rounded-full bg-sunken">
         <div className="h-full bg-petrol" style={{ width: `${snap.length ? (votes.length / snap.length) * 100 : 0}%` }} />
       </div>
-      <p className="mt-2 text-[13px] text-ink-3">Индивидуальные голоса видны в протоколе после закрытия голосования. Молчание и непрочитанное письмо не считаются голосом.</p>
+      <p className="mt-2 text-[13px] text-ink-3">Молчание и непрочитанное письмо не считаются голосом. Итог фиксируется протоколом после закрытия голосования.</p>
+    </Section>
+  );
+}
+
+const CHOICE_LABEL: Record<string, string> = { for: "За", against: "Против", abstain: "Воздержался" };
+
+/** Ход голосования для председателя: письмо, открытие ссылки и голос каждого члена (как сводка в практике). */
+function VoteRoster({ d, cycleId, inv, broadcast }: { d: D; cycleId: string; inv: { memberId: string; sentAt: Date | null; openedAt: Date | null; deliveryState: string }[]; broadcast: boolean }) {
+  const c = d.cycles.find((x) => x.id === cycleId)!;
+  const snap = (c.eligibleSnapshot as { userId: string; fullName: string }[]) ?? [];
+  const votes = new Map(d.votes.filter((v) => v.cycleId === cycleId).map((v) => [v.memberId, v]));
+  const byMember = new Map(inv.map((r) => [r.memberId, r]));
+  const totals = { for: 0, against: 0, abstain: 0 } as Record<string, number>;
+  for (const v of votes.values()) totals[v.choice] = (totals[v.choice] ?? 0) + 1;
+  const mail = (r?: (typeof inv)[number]) => (!r ? "—" : r.sentAt ? fmtDate(r.sentAt, true) : r.deliveryState === "no_mail" ? "без рассылки" : broadcast ? "в очереди" : "после «Разослать всем»");
+  return (
+    <Section title="Голоса членов комиссии" aside={<span className="text-[13px] text-ink-2 tnum">За {totals.for} · Против {totals.against} · Возд. {totals.abstain}</span>}>
+      <div className="overflow-x-auto">
+        <table className="w-full text-[13.5px]">
+          <thead className="text-left text-[12.5px] text-ink-3">
+            <tr>
+              <th scope="col" className="py-2 pr-4 font-medium">Член комиссии</th>
+              <th scope="col" className="py-2 pr-4 font-medium">Письмо</th>
+              <th scope="col" className="py-2 pr-4 font-medium">Открыл</th>
+              <th scope="col" className="py-2 font-medium">Голос</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-line">
+            {snap.map((m) => {
+              const r = byMember.get(m.userId);
+              const v = votes.get(m.userId);
+              return (
+                <tr key={m.userId}>
+                  <td className="py-2 pr-4 text-ink">{m.fullName}</td>
+                  <td className="py-2 pr-4 text-ink-3">{mail(r)}</td>
+                  <td className="py-2 pr-4 text-ink-3">{r?.openedAt ? fmtDate(r.openedAt, true) : "—"}</td>
+                  <td className="py-2">{v ? <Badge tone={v.choice === "for" ? "ok" : v.choice === "against" ? "bad" : "neutral"}>{CHOICE_LABEL[v.choice]}</Badge> : <span className="text-ink-4">нет</span>}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
     </Section>
   );
 }

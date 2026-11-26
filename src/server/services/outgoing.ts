@@ -2,8 +2,7 @@ import "server-only";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db, schema, type Tx } from "@/db/client";
 import { packageHash, idempotencyKey, type PackageSnapshot } from "@/domain/hash";
-import { formatBase, formatOutgoing, formatOutgoingFull, nextRepeatIndex } from "@/domain/numbering";
-import { coverLetter } from "@/domain/templates";
+import { formatOutgoing, formatOutgoingFull, nextRepeatIndex } from "@/domain/numbering";
 import { assertTransition, CASE, OUTGOING } from "@/domain/states";
 import type { Lang, OutgoingState } from "@/domain/types";
 import { audit, SERVICE_ACTOR } from "../audit";
@@ -11,7 +10,8 @@ import { CommandError, expectVersion, runCommand } from "../command";
 import { enqueue, registerHandler, type OutboxRow } from "../outbox";
 import { putImmutable, readBlob } from "../storage";
 import type { SessionUser } from "../auth";
-import { buildCoverLetterDocx } from "../docs/cover-letter-docx";
+import { buildCoverLetterPdf, buildCoverLetterTpl4Docx, coverLetterTpl4, type CoverTpl4Data } from "../docs/cover-letter-tpl4";
+import { displayNumber } from "../docs/conclusion-tpl4";
 import { getMailAdapter, getPrimaryAccount } from "@/integrations/mail";
 import { UnknownSendResultError, MailAuthError } from "@/integrations/mail/types";
 import { isChairApproved } from "@/domain/policies";
@@ -72,7 +72,7 @@ export async function suggestAttachments(caseId: string, cycleId: string) {
  * OUT-11: сначала сопроводительное DOCX и опись, затем почтовый черновик с той же описью.
  * Номер исходящего резервируется атомарно при подготовке (DOC-08).
  */
-export async function prepareRkaPackage(user: SessionUser, input: { cycleId: string; includeDraftVersionIds: string[]; lang?: Lang | null; purpose?: string; idempotencyKey: string }) {
+export async function prepareRkaPackage(user: SessionUser, input: { cycleId: string; includeDraftVersionIds: string[]; lang?: Lang | null; purpose?: string; extraParagraph?: string; idempotencyKey: string }) {
   const c0 = await db.query.cycles.findFirst({ where: eq(schema.cycles.id, input.cycleId) });
   return runCommand({ name: "outgoing.prepare_rka", user, idempotencyKey: input.idempotencyKey, permission: { action: "outgoing.prepare", caseId: c0?.caseId } }, async ({ tx, actor, orgId }) => {
     const cycle = await tx.query.cycles.findFirst({ where: and(eq(schema.cycles.id, input.cycleId), eq(schema.cycles.organizationId, orgId)) });
@@ -113,44 +113,44 @@ export async function prepareRkaPackage(user: SessionUser, input: { cycleId: str
     for (const d of drafts) if (d.d.caseId !== kase.id) throw new CommandError("Приложение относится к другому делу");
 
     const chair = (await tx.query.users.findFirst({ where: eq(schema.users.id, cycle.approvedBy!) }))!;
-    const attachmentsList = [
-      { name: `${cycle.supplementary ? (lang === "kk" ? "Қосымша қорытынды" : "Дополнительное заключение") : lang === "kk" ? "Қорытынды" : "Заключение"} №${cycle.conclusionNumber} (PDF${withoutEds ? "" : lang === "kk" ? ", ЭЦҚ" : ", ЭЦП"})` },
-      ...drafts.map((d) => ({ name: d.v.filename ?? d.d.title })),
-    ];
-    const coverData = {
+    // Сопроводительное письмо по образцу, утверждённому председателем: итоги голосования, число листов
+    // заключения, при необходимости — дополнительный абзац. В РКА уходят PDF письма и PDF заключения.
+    const t = cycle.tally as { composition: number; participated: number; for: number; against: number; abstain: number };
+    const gen = (pdf.generator ?? {}) as { pages?: number; applicantGenitive?: string | null };
+    const l2: "ru" | "kk" = lang === "kk" ? "kk" : "ru";
+    const policies = (org.policies ?? {}) as { rkaAddresseeKk?: string };
+    const coverData: CoverTpl4Data = {
       outgoingNumber: numberDisplay,
       outgoingDate: fmt(outgoingDate),
+      conclusionNumber: displayNumber(cycle.conclusionNumber!),
+      conclusionDate: fmt(cycle.conclusionDate),
+      applicantGenitive: gen.applicantGenitive || kase.applicant,
+      applicantShort: kase.applicant,
       rkaNumber: kase.rkaNumber ?? "—",
       rkaDate: fmt(kase.rkaDate),
-      caseNumber: formatBase(kase.number),
-      applicant: kase.applicant,
-      purpose:
-        input.purpose?.trim() ||
-        (withoutEds
-          ? lang === "kk"
-            ? "Қорытынды Комиссия мүшелерінің дауыс беруімен қабылданып, Комиссия төрағасы бекітті."
-            : "Заключение принято по итогам голосования членов Комиссии и утверждено председателем Комиссии."
-          : lang === "kk"
-            ? "Қорытынды Комиссия отырысында қаралып, төрағаның ЭЦҚ-мен қол қойылды."
-            : "Заключение рассмотрено Комиссией и подписано ЭЦП председателя."),
-      attachments: attachmentsList,
+      vote: { participated: t.participated, composition: t.composition, for: t.for, against: t.against, abstain: t.abstain },
+      pages: gen.pages ?? 1,
+      extraParagraph: input.extraParagraph?.trim() || null,
+      addressee: l2 === "kk" ? policies.rkaAddresseeKk ?? org.rkaAddressee : org.rkaAddressee,
       chairFullName: chair.fullName,
-      commissionName: lang === "kk" ? org.nameKk ?? org.name : org.name,
-      addressee: org.rkaAddressee,
       supplementary: cycle.supplementary,
     };
-    const docx = await buildCoverLetterDocx(lang, coverData);
-    const coverBlob = await putImmutable(orgId, docx, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", undefined, tx);
-    const [coverDoc] = await tx.insert(schema.documents).values({ organizationId: orgId, caseId: kase.id, cycleId: cycle.id, category: "outgoing", title: `Сопроводительное письмо исх. №${numberDisplay}`, lang, area: "root" }).returning();
-    const coverFile = `${lang === "kk" ? "Ілеспе хат" : "Сопроводительное письмо"} исх. №${numberDisplay.replace(/\//g, "-")}.docx`;
-    const [coverVer] = await tx.insert(schema.documentVersions).values({ organizationId: orgId, documentId: coverDoc.id, version: 1, state: "approved", blobId: coverBlob.id, sha256: coverBlob.sha256, size: coverBlob.size, format: "docx", filename: coverFile, authorId: user.id, generator: { kind: "cover_letter", lang } }).returning();
+    const tmpl = coverLetterTpl4(l2, coverData);
+    const coverPdf = await buildCoverLetterPdf(l2, coverData);
+    const coverDocx = await buildCoverLetterTpl4Docx(l2, coverData);
+    const pdfBlob = await putImmutable(orgId, coverPdf.bytes, "application/pdf", undefined, tx);
+    const docxBlob = await putImmutable(orgId, coverDocx, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", undefined, tx);
+    const [coverDoc] = await tx.insert(schema.documents).values({ organizationId: orgId, caseId: kase.id, cycleId: cycle.id, category: "outgoing", title: `${l2 === "kk" ? "Ілеспе хат" : "Сопроводительное письмо"} исх. №${numberDisplay}`, lang, area: "root" }).returning();
+    const [coverVer] = await tx.insert(schema.documentVersions).values({ organizationId: orgId, documentId: coverDoc.id, version: 1, state: "approved", blobId: pdfBlob.id, sha256: pdfBlob.sha256, size: pdfBlob.size, format: "pdf", filename: `${tmpl.coverFile}.pdf`, authorId: user.id, generator: { kind: "cover_letter_tpl4", lang, pages: coverPdf.pages, extraParagraph: coverData.extraParagraph } }).returning();
+    const [coverWordDoc] = await tx.insert(schema.documents).values({ organizationId: orgId, caseId: kase.id, cycleId: cycle.id, category: "outgoing", title: `${l2 === "kk" ? "Ілеспе хат" : "Сопроводительное письмо"} исх. №${numberDisplay} (Word)`, lang, area: "root" }).returning();
+    await tx.insert(schema.documentVersions).values({ organizationId: orgId, documentId: coverWordDoc.id, version: 1, state: "approved", blobId: docxBlob.id, sha256: docxBlob.sha256, size: docxBlob.size, format: "docx", filename: `${tmpl.coverFile}.docx`, authorId: user.id, generator: { kind: "cover_letter_tpl4_docx", lang, pdfVersionId: coverVer.id } });
 
     const manifest: ManifestEntry[] = [
-      { versionId: coverVer.id, role: "cover", name: coverFile, size: coverBlob.size, sha256: coverBlob.sha256, mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" },
+      { versionId: coverVer.id, role: "cover", name: `${tmpl.coverFile}.pdf`, size: pdfBlob.size, sha256: pdfBlob.sha256, mimeType: "application/pdf" },
       { versionId: pdf.id, role: "conclusion", name: pdf.filename ?? "conclusion.pdf", size: pdf.size ?? 0, sha256: pdf.sha256!, mimeType: "application/pdf" },
       ...drafts.map((d) => ({ versionId: d.v.id, role: "draft_attachment" as const, name: d.v.filename ?? d.d.title, size: d.v.size ?? 0, sha256: d.v.sha256!, mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" })),
     ];
-    const tmpl = coverLetter(lang, coverData);
+    void input.purpose;
     const [out] = await tx
       .insert(schema.outgoings)
       .values({
@@ -166,7 +166,7 @@ export async function prepareRkaPackage(user: SessionUser, input: { cycleId: str
         fromAddr: org.officialSender,
         toAddrs: [org.rkaAddress],
         subject: tmpl.subject,
-        bodyText: tmpl.emailBody,
+        bodyText: tmpl.mail,
         manifest,
         state: "project",
         idempotencyKey: await idempotencyKey("rka-package", cycle.id, repeatIndex),
@@ -223,6 +223,37 @@ export async function approveAndSendPackage(user: SessionUser, input: { outgoing
   });
   if (res.ok) await (await import("../handlers")).kick({ types: ["outgoing.send"], aggregateId: input.outgoingId, limit: 1 });
   return res;
+}
+
+/**
+ * «Отправить мне на проверку»: то же письмо с теми же вложениями уходит только на адрес председателя
+ * (как в практике — сначала председателю, потом в РКА). Комплект и согласие не меняются.
+ */
+export async function sendPackagePreview(user: SessionUser, input: { outgoingId: string }) {
+  const o0 = await db.query.outgoings.findFirst({ where: eq(schema.outgoings.id, input.outgoingId) });
+  return runCommand({ name: "outgoing.preview", user, permission: { action: "outgoing.approve_send", caseId: o0?.caseId } }, async ({ tx, actor, orgId }) => {
+    const out = await tx.query.outgoings.findFirst({ where: and(eq(schema.outgoings.id, input.outgoingId), eq(schema.outgoings.organizationId, orgId)) });
+    if (!out || out.kind !== "rka_package") throw new CommandError("Комплект не найден");
+    if (!["draft", "approval_stale"].includes(out.state)) throw new CommandError("Проверочное письмо отправляется до направления в РКА");
+    const account = await getPrimaryAccount(orgId);
+    const adapter = getMailAdapter();
+    if (adapter.mode === "gmail" && (!account || !["connected", "up_to_date", "syncing", "delayed"].includes(account.state))) throw new CommandError("Почтовый ящик комиссии не подключён");
+    const files = await loadAttachmentsBytes(out);
+    const note = `Проверочное письмо: так будет выглядеть отправка в РКА (кому: ${out.toAddrs.join(", ")}). В РКА ничего не отправлено.\n\n— — —\n\n`;
+    const r = await adapter.sendApprovedPackage(account?.id ?? "dry-run", {
+      from: out.fromAddr,
+      to: [user.email],
+      cc: [],
+      bcc: [],
+      subject: `[Проверка] ${out.subject}`,
+      text: note + out.bodyText,
+      html: null,
+      attachments: files,
+      outgoingId: `svc-preview-${out.id}-${crypto.randomUUID().slice(0, 8)}`,
+    });
+    await audit(tx, { orgId, actor, action: "outgoing.preview_sent", objectType: "outgoing", objectId: out.id, caseId: out.caseId, after: { to: user.email, files: files.length, transport: adapter.mode }, externalIds: { providerMessageId: r.providerMessageId } });
+    return { to: user.email };
+  });
 }
 
 export async function rejectPackage(user: SessionUser, input: { outgoingId: string; reason: string }) {

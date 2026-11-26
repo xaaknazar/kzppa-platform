@@ -86,6 +86,18 @@ export async function openVotingAction(input: Parameters<typeof cyc.openVoting>[
   return done(r, `/cases/${input.caseId}`, "/votes");
 }
 
+export async function broadcastVotingAction(input: Parameters<typeof cyc.broadcastVoting>[1] & { caseId: string }) {
+  const u = await requireUser();
+  const r = await cyc.broadcastVoting(u, input);
+  if (r.ok) after(async () => void (await (await import("@/server/handlers")).kick({ types: ["vote.invite"], aggregateId: input.cycleId, limit: 60 })));
+  return done(r, `/cases/${input.caseId}`, "/votes");
+}
+
+export async function startNewRoundAction(input: Parameters<typeof cyc.startNewRound>[1] & { caseId: string }) {
+  const u = await requireUser();
+  return done(await cyc.startNewRound(u, input), `/cases/${input.caseId}`, "/votes");
+}
+
 export async function castVoteAction(input: { cycleId: string; choice: VoteChoice; comment?: string; specialOpinion?: string; idempotencyKey: string }) {
   const u = await requireUser();
   return done(await cyc.castVote(u, input), `/votes/${input.cycleId}`, "/votes");
@@ -124,6 +136,11 @@ export async function updatePackageFilesAction(input: Parameters<typeof out.upda
 export async function approvePackageAction(input: { outgoingId: string; shownHash: string; idempotencyKey: string; caseId: string }) {
   const u = await requireUser();
   return done(await out.approveAndSendPackage(u, input), `/cases/${input.caseId}`, "/approvals", "/outgoing");
+}
+
+export async function sendPackagePreviewAction(input: { outgoingId: string; caseId: string }) {
+  const u = await requireUser();
+  return done(await out.sendPackagePreview(u, input), `/cases/${input.caseId}`);
 }
 
 export async function rejectPackageAction(input: { outgoingId: string; reason: string; caseId: string }) {

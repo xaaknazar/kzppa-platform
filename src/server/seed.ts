@@ -289,7 +289,7 @@ async function draftAndOpen(ctx: Ctx, p: { caseRka: string; key: string; executo
     cycle = await currentCycle(kase.id);
   }
   if (cycle.state === "preapproved") {
-    must(await cyc.openVoting(ctx.chair, { cycleId: cycle.id, closesAt: new Date(Date.now() + p.closesInMs).toISOString(), expectedVersion: cycle.version }), "Открытие голосования");
+    must(await cyc.openVoting(ctx.chair, { cycleId: cycle.id, closesAt: new Date(Date.now() + p.closesInMs).toISOString(), testFirst: false, expectedVersion: cycle.version }), "Открытие голосования");
   }
   return kase;
 }

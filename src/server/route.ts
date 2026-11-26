@@ -24,7 +24,7 @@ type Detail = NonNullable<Awaited<ReturnType<typeof caseDetail>>>;
 
 export function computeRoute(d: Detail, cycleId?: string | null): RouteStep[] {
   const cyc = d.cycles.find((c) => c.id === (cycleId ?? d.kase.currentCycleId)) ?? d.cycles[d.cycles.length - 1];
-  const asg = [...d.assignments].reverse().find((a) => a.kind === "initial" && (!cyc || a.cycleId === cyc.id || d.cycles.length === 1));
+  const asg = [...d.assignments].reverse().find((a) => a.kind === "initial" && (!cyc || a.cycleId === cyc.id || (!!cyc.roundOf && a.cycleId === cyc.roundOf) || d.cycles.length === 1));
   const drafts = d.documents.filter((x) => x.d.category === "draft" && (!cyc || x.d.cycleId === cyc.id || x.d.cycleId === null));
   const card = d.cards.find((c) => c.cycleId === cyc?.id);
   const pdfVer = card ? d.documents.find((x) => x.v.id === card.documentVersionId)?.v : undefined;
@@ -85,7 +85,7 @@ export function computeRoute(d: Detail, cycleId?: string | null): RouteStep[] {
     title: "Обсуждение и голосование",
     status: cyc?.state === "voting" ? "current" : cyc?.closedAt ? "done" : cyc?.preapprovedAt ? "current" : "pending",
     at: cyc?.openedAt,
-    note: cyc?.state === "voting" ? `Открыто до ${cyc.closesAt ? new Date(cyc.closesAt).toLocaleString("ru-RU", { timeZone: "Asia/Almaty", dateStyle: "short", timeStyle: "short" }) : "—"}` : null,
+    note: cyc?.state === "voting" && !cyc.broadcastAt ? "Проверочное письмо председателю; срок пойдёт после «Разослать всем»" : cyc?.state === "voting" ? `Открыто до ${cyc.closesAt ? new Date(cyc.closesAt).toLocaleString("ru-RU", { timeZone: "Asia/Almaty", dateStyle: "short", timeStyle: "short" }) : "—"}` : null,
   });
 
   push({

@@ -25,7 +25,10 @@ async function nextCaseNumber(tx: Tx, orgId: string, year: number) {
     .select({ m: max(schema.cases.number) })
     .from(schema.cases)
     .where(and(eq(schema.cases.organizationId, orgId), eq(schema.cases.year, year)));
-  return (r?.m ?? 0) + 1;
+  // Нумерация продолжает дела, которые вела Комиссия до платформы (policies.legacyLastCaseNumber: {"2026": 9}).
+  const org = await tx.query.organizations.findFirst({ where: eq(schema.organizations.id, orgId) });
+  const legacy = Number(((org?.policies ?? {}) as { legacyLastCaseNumber?: Record<string, number> }).legacyLastCaseNumber?.[String(year)] ?? 0) || 0;
+  return Math.max(r?.m ?? 0, legacy) + 1;
 }
 
 export { collegiumNominative, extractCollegiumCandidates, machineSummary } from "@/domain/extract";

@@ -30,9 +30,10 @@ export interface MemberValues {
   status: "active" | "inactive";
   votingRight: boolean;
   inRotation: boolean;
+  voteMail: boolean;
 }
 
-export const EMPTY_MEMBER: MemberValues = { fullName: "", fullNameKk: "", firstName: "", patronymic: "", addressKk: "", email: "", emailVerified: false, collegium: "", roles: ["member"], status: "active", votingRight: true, inRotation: true };
+export const EMPTY_MEMBER: MemberValues = { fullName: "", fullNameKk: "", firstName: "", patronymic: "", addressKk: "", email: "", emailVerified: false, collegium: "", roles: ["member"], status: "active", votingRight: true, inRotation: true, voteMail: true };
 
 export function MemberForm({ initial, closeHref }: { initial: MemberValues; closeHref: string }) {
   const router = useRouter();
@@ -85,6 +86,7 @@ export function MemberForm({ initial, closeHref }: { initial: MemberValues; clos
         status: v.status,
         votingRight: v.votingRight,
         inRotation: v.inRotation,
+        voteMail: v.voteMail,
       });
       if (!r.ok) {
         setError(r.error);
@@ -203,6 +205,13 @@ export function MemberForm({ initial, closeHref }: { initial: MemberValues; clos
             <span>
               Участвует в автоматическом распределении
               <span className="block text-[12px] text-ink-3">Предлагается исполнителем новых обращений по очереди.</span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2.5 text-[14px] text-ink">
+            <input type="checkbox" className="mt-1 size-4 accent-[var(--color-petrol)]" checked={v.voteMail} onChange={(e) => set("voteMail", e.target.checked)} />
+            <span>
+              Получает рассылку голосования
+              <span className="block text-[12px] text-ink-3">Если снять, при «Разослать всем» письмо этому участнику не отправляется; в составе он учитывается.</span>
             </span>
           </label>
         </fieldset>

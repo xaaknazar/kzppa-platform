@@ -112,6 +112,8 @@ export interface ParaOptions {
   keepWithNext?: boolean;
   size?: number;
   bold?: boolean;
+  /** Высота, которая должна поместиться после последних двух строк абзаца (подпись и QR не отрываются от текста). */
+  tailNeed?: number;
 }
 
 export interface TableCell {
@@ -174,6 +176,24 @@ export interface TypesetterOptions {
   lineHeight?: number;
   pageSize?: [number, number];
   fixedDate?: Date | null;
+  /**
+   * «times» — Liberation Serif (метрически совместим с Times New Roman: та же ширина строк и число
+   * страниц, что в Word у Комиссии); по умолчанию — PT Serif.
+   */
+  font?: "pt-serif" | "times";
+}
+
+let timesBytesP: Promise<{ regular: Uint8Array; bold: Uint8Array; italic: Uint8Array; boldItalic: Uint8Array }> | null = null;
+function loadTimesBytes() {
+  timesBytesP ??= (async () => {
+    const dir = path.join(process.cwd(), "src/server/docs/fonts");
+    const [regular, bold, italic, boldItalic] = await Promise.all(["Regular", "Bold", "Italic", "BoldItalic"].map((s) => fs.readFile(path.join(dir, `LiberationSerif-${s}.ttf`))));
+    return { regular: new Uint8Array(regular), bold: new Uint8Array(bold), italic: new Uint8Array(italic), boldItalic: new Uint8Array(boldItalic) };
+  })().catch((e) => {
+    timesBytesP = null;
+    throw new Error(`Не удалось загрузить шрифт Liberation Serif: ${(e as Error).message}`);
+  });
+  return timesBytesP;
 }
 
 export class Typesetter {
@@ -188,7 +208,7 @@ export class Typesetter {
   readonly baseSize: number;
   readonly lineFactor: number;
   readonly pageSize: [number, number];
-  private fonts!: { regular: PDFFont; bold: PDFFont; sans: PDFFont };
+  private fonts!: { regular: PDFFont; bold: PDFFont; sans: PDFFont; italic?: PDFFont; boldItalic?: PDFFont };
   private charsets = new Map<PDFFont, Set<number>>();
   private missing = new Set<string>();
 
@@ -207,11 +227,22 @@ export class Typesetter {
     const fb = await loadFontBytes();
     const opts = { subset: true, features: { liga: false } };
     const ts = new Typesetter(doc, o);
-    ts.fonts = {
-      regular: await doc.embedFont(fb.regular, opts),
-      bold: await doc.embedFont(fb.bold, opts),
-      sans: await doc.embedFont(fb.sans, opts),
-    };
+    if (o.font === "times") {
+      const tb = await loadTimesBytes();
+      ts.fonts = {
+        regular: await doc.embedFont(tb.regular, opts),
+        bold: await doc.embedFont(tb.bold, opts),
+        italic: await doc.embedFont(tb.italic, opts),
+        boldItalic: await doc.embedFont(tb.boldItalic, opts),
+        sans: await doc.embedFont(fb.sans, opts),
+      };
+    } else {
+      ts.fonts = {
+        regular: await doc.embedFont(fb.regular, opts),
+        bold: await doc.embedFont(fb.bold, opts),
+        sans: await doc.embedFont(fb.sans, opts),
+      };
+    }
     setMetadata(doc, { title: o.title, lang: o.lang, fixedDate: o.fixedDate ?? null });
     ts.newPage();
     return ts;
@@ -270,6 +301,7 @@ export class Typesetter {
 
   private fontFor(style: RunStyle): PDFFont {
     if (style.sans) return this.fonts.sans;
+    if (style.italic && this.fonts.italic) return style.bold ? this.fonts.boldItalic! : this.fonts.italic;
     return style.bold ? this.fonts.bold : this.fonts.regular;
   }
 
@@ -288,7 +320,7 @@ export class Typesetter {
     let buf = "";
     const flush = () => {
       if (!buf || !curFont) return;
-      out.push({ text: buf, font: curFont, size, italic: !!style.italic, underline: !!style.underline, rise, width: curFont.widthOfTextAtSize(buf, size) });
+      out.push({ text: buf, font: curFont, size, italic: !!style.italic && !this.fonts.italic, underline: !!style.underline, rise, width: curFont.widthOfTextAtSize(buf, size) });
       buf = "";
     };
     for (const ch of text) {
@@ -482,13 +514,35 @@ export class Typesetter {
       const need = this.linesHeight(lines) + 2 * this.lineHeight();
       if (this.y - need < this.margins.bottom && !this.atTop) this.newPage();
     }
-    for (const line of lines) {
+    lines.forEach((line, idx) => {
       const h = this.lineHeight(line.size);
+      if (o.tailNeed && idx === Math.max(0, lines.length - 2) && !this.atTop) {
+        const rest = this.linesHeight(lines.slice(idx));
+        if (this.y - rest - o.tailNeed < this.margins.bottom) this.newPage();
+      }
       if (this.y - h < this.margins.bottom) this.newPage();
       this.drawLine(this.page, line, this.margins.left, this.y, o.align ?? "left");
       this.y -= h;
       if (line.pageBreakAfter) this.newPage();
+    });
+    if (o.spaceAfter) this.space(o.spaceAfter);
+  }
+
+  /** Строка «слева … справа» (правая табуляция: «город — дата», «Член Комиссии — ФИО»). */
+  splitLine(left: Run[], right: Run[], o: ParaOptions = {}) {
+    const indent = o.firstLine ?? 0;
+    const l = this.layout(left, this.colWidth - indent, { ...o, firstLine: 0, align: "left" });
+    const r = this.layout(right, this.colWidth, { ...o, firstLine: 0, align: "left" });
+    if (l.length !== 1 || r.length !== 1 || indent + l[0].width + r[0].width + 12 > this.colWidth) {
+      this.paragraph([...left, { text: " " }, ...right], o);
+      return;
     }
+    if (o.spaceBefore) this.space(o.spaceBefore);
+    const h = Math.max(this.lineHeight(l[0].size), this.lineHeight(r[0].size));
+    if (this.y - h < this.margins.bottom) this.newPage();
+    this.drawLine(this.page, l[0], this.margins.left + indent, this.y, "left");
+    this.drawLine(this.page, r[0], this.margins.left, this.y, "right");
+    this.y -= h;
     if (o.spaceAfter) this.space(o.spaceAfter);
   }
 
@@ -591,8 +645,9 @@ export class Typesetter {
    * 20 мм и размере не меньше 28 мм — QR ставится здесь, выровненный по левому краю колонки.
    * Иначе добавляется одна новая страница, на которой есть только QR у верхнего поля.
    */
-  async placeQrAtEnd(png: Uint8Array): Promise<"same_page" | "new_page"> {
+  async placeQrAtEnd(png: Uint8Array, align: "left" | "center" = "left"): Promise<"same_page" | "new_page"> {
     const img = await this.doc.embedPng(png);
+    const xFor = (w: number) => (align === "center" ? this.margins.left + (this.colWidth - w) / 2 : this.margins.left);
     const pref = QR_PREFERRED_MM * MM;
     const min = QR_MIN_MM * MM;
     const gap = QR_GAP_MM * MM;
@@ -601,23 +656,24 @@ export class Typesetter {
     const size = avail >= pref ? pref : avail >= min ? avail : 0;
     if (size > 0) {
       const top = this.atTop ? this.y : this.y - gap;
-      this.page.drawImage(img, { x: this.margins.left, y: top - size, width: size, height: size });
+      this.page.drawImage(img, { x: xFor(size), y: top - size, width: size, height: size });
       this.y = top - size;
       return this.atTop ? "new_page" : "same_page";
     }
     this.newPage();
-    this.page.drawImage(img, { x: this.margins.left, y: this.y - pref, width: pref, height: pref });
+    this.page.drawImage(img, { x: xFor(pref), y: this.y - pref, width: pref, height: pref });
     this.y -= pref;
     return "new_page";
   }
 
   /** Номера страниц внизу по центру, мелко. */
-  numberPages(size = 9) {
+  numberPages(size = 9, where: "bottom" | "top" = "bottom") {
     if (this.pages.length < 2) return;
     this.pages.forEach((p, i) => {
       const t = String(i + 1);
       const w = this.fonts.regular.widthOfTextAtSize(t, size);
-      p.drawText(t, { x: (this.pageWidth - w) / 2, y: Math.min(10 * MM, this.margins.bottom / 2), size, font: this.fonts.regular, color: BLACK });
+      const y = where === "top" ? this.pageHeight - Math.max(12.5 * MM, this.margins.top / 2) : Math.min(10 * MM, this.margins.bottom / 2);
+      p.drawText(t, { x: (this.pageWidth - w) / 2, y, size, font: this.fonts.regular, color: BLACK });
     });
   }
 
@@ -764,6 +820,11 @@ export interface FinalConclusionInput {
   lang: "ru" | "kk";
   /** Дата для метаданных PDF. Без неё дата в метаданные не пишется (детерминизм). */
   fixedDate?: Date | string | null;
+  /**
+   * Оформление по шаблону Комиссии №4 (DOCX из conclusion-tpl4): поля 20/15/20/30 мм, 14 pt,
+   * QR по центру, номер страницы вверху, строки с правой табуляцией.
+   */
+  template?: "tpl4";
 }
 
 export interface FinalConclusionResult {
@@ -778,9 +839,9 @@ export async function buildFinalConclusionPdf(input: FinalConclusionInput): Prom
   const sourceSha256 = await sha256Hex(input.source.bytes);
   const fixedDate = input.fixedDate ? new Date(input.fixedDate) : null;
   const png = await qrPngBytes(input.qrUrl, 600);
-  const generator = { tool: GENERATOR_TOOL, version: GENERATOR_VERSION, sourceSha256, template: `conclusion-final-qr-v1:${input.lang}:${input.source.format}` };
+  const generator = { tool: GENERATOR_TOOL, version: GENERATOR_VERSION, sourceSha256, template: input.template === "tpl4" ? `conclusion-tpl4-qr-v1:${input.lang}` : `conclusion-final-qr-v1:${input.lang}:${input.source.format}` };
   const title = input.source.filename.replace(/\.(pdf|docx)$/i, "");
-  const r = input.source.format === "pdf" ? await fromPdf(input.source.bytes, png, { title, lang: input.lang, fixedDate }) : await fromDocx(input.source.bytes, png, { title, lang: input.lang, fixedDate });
+  const r = input.source.format === "pdf" ? await fromPdf(input.source.bytes, png, { title, lang: input.lang, fixedDate }) : await fromDocx(input.source.bytes, png, { title, lang: input.lang, fixedDate, tpl4: input.template === "tpl4" });
   const issues = [...new Set(r.issues)].slice(0, 30);
   return { bytes: r.bytes, pages: r.pages, qrPlacement: r.qrPlacement, generator, textCheck: { ok: issues.length === 0, issues } };
 }
@@ -925,7 +986,10 @@ const twip = (v: string | null | undefined) => {
 
 const ALIGN: Record<string, Align> = { center: "center", right: "right", end: "right", both: "justify", justify: "justify", distribute: "justify", left: "left", start: "left" };
 
-async function fromDocx(src: Uint8Array, png: Uint8Array, m: { title: string; lang: "ru" | "kk"; fixedDate: Date | null }): Promise<BuildResult> {
+/** Поля шаблона Комиссии №4, мм. */
+export const TPL4_MARGINS_MM = { left: 30, right: 15, top: 20, bottom: 20 } as const;
+
+async function fromDocx(src: Uint8Array, png: Uint8Array, m: { title: string; lang: "ru" | "kk"; fixedDate: Date | null; tpl4?: boolean }): Promise<BuildResult> {
   let root: MNode | null = null;
   try {
     await mammoth.convertToHtml(
@@ -943,8 +1007,8 @@ async function fromDocx(src: Uint8Array, png: Uint8Array, m: { title: string; la
   const docNode = root as MNode | null;
   if (!docNode) throw new Error("Файл Word не содержит документа");
 
-  const mg = DOCX_MARGINS_MM;
-  const ts = await Typesetter.create({ lang: m.lang, title: m.title, margins: { top: mg.top * MM, right: mg.right * MM, bottom: mg.bottom * MM, left: mg.left * MM }, baseSize: 12, lineHeight: 1.15, fixedDate: m.fixedDate });
+  const mg = m.tpl4 ? TPL4_MARGINS_MM : DOCX_MARGINS_MM;
+  const ts = await Typesetter.create({ lang: m.lang, title: m.title, margins: { top: mg.top * MM, right: mg.right * MM, bottom: mg.bottom * MM, left: mg.left * MM }, baseSize: m.tpl4 ? 14 : 12, lineHeight: m.tpl4 ? 1.15 : 1.15, fixedDate: m.fixedDate, font: m.tpl4 ? "times" : "pt-serif" });
   const expected: string[] = [];
   const notes: MNode[] = [];
   const noteNo = new Map<string, number>();
@@ -1021,8 +1085,8 @@ async function fromDocx(src: Uint8Array, png: Uint8Array, m: { title: string; la
       indentLeft: twip(p.indent?.start),
       indentRight: twip(p.indent?.end),
       firstLine: p.indent?.hanging ? -twip(p.indent.hanging) : twip(p.indent?.firstLine),
-      spaceAfter: heading ? 6 : 4,
-      spaceBefore: heading ? 6 : 0,
+      spaceAfter: m.tpl4 ? 0 : heading ? 6 : 4,
+      spaceBefore: m.tpl4 ? 0 : heading ? 6 : 0,
       keepWithNext: heading,
       bold: heading || undefined,
       size: base.size ?? (heading ? (/title|название/i.test(p.styleName ?? p.styleId ?? "") ? 14 : 13) : undefined),
@@ -1064,11 +1128,34 @@ async function fromDocx(src: Uint8Array, png: Uint8Array, m: { title: string; la
     }
   };
 
-  const renderParagraph = async (p: MNode) => {
+  /** «Слева<tab>справа» одной строкой (шаблон №4: город и дата, подпись исполнителя). */
+  const splitAtTabs = (runs: Run[]): [Run[], Run[]] | null => {
+    const text = runs.map((r) => r.text).join("");
+    if (!/^[^\t\n]+\t+[^\t\n]+$/.test(text.trim()) || text.length > 140) return null;
+    const left: Run[] = [];
+    const right: Run[] = [];
+    let side = 0;
+    for (const r of runs) {
+      const parts = r.text.split(/(\t+)/);
+      for (const part of parts) {
+        if (/^\t+$/.test(part)) {
+          if (left.some((x) => x.text.trim())) side = 1;
+          continue;
+        }
+        if (part) (side ? right : left).push({ ...r, text: part });
+      }
+    }
+    return left.length && right.length ? [left, right] : null;
+  };
+
+  const renderParagraph = async (p: MNode, tailNeed?: number) => {
     const pm = paraModel(p);
+    if (tailNeed) pm.opts.tailNeed = tailNeed;
     if (pm.text.trim()) {
       expected.push(pm.text);
-      ts.paragraph(pm.runs, pm.opts);
+      const split = m.tpl4 ? splitAtTabs(pm.runs) : null;
+      if (split) ts.splitLine(split[0], split[1], pm.opts);
+      else ts.paragraph(pm.runs, pm.opts);
     } else if (!pm.images.length) {
       if (pm.runs.some((r) => r.text.includes("\f"))) ts.newPage();
       else ts.blank();
@@ -1113,11 +1200,19 @@ async function fromDocx(src: Uint8Array, png: Uint8Array, m: { title: string; la
   let lastIdx = blocks.length - 1;
   while (lastIdx >= 0 && !hasContent(blocks[lastIdx])) lastIdx--;
   let started = false;
+  // Шаблон №4: последний абзац текста держится с подписью и QR (keepNext в DOCX).
+  let keepIdx = -1;
+  if (m.tpl4) {
+    let k = lastIdx - 1;
+    while (k >= 0 && !hasContent(blocks[k])) k--;
+    keepIdx = k;
+  }
   for (let i = 0; i <= lastIdx; i++) {
     const b = blocks[i];
     if (!started && b.type === "paragraph" && !hasContent(b)) continue; // ведущие пустые абзацы
     started = true;
-    if (b.type === "paragraph") await renderParagraph(b);
+    if (b.type === "paragraph" && i === keepIdx) await renderParagraph(b, ts.lineHeight() * 2 + (QR_MIN_MM + QR_GAP_MM) * MM);
+    else if (b.type === "paragraph") await renderParagraph(b);
     else if (b.type === "table") renderTable(b);
   }
   if (!started) throw new Error("Файл Word не содержит текста заключения");
@@ -1136,9 +1231,9 @@ async function fromDocx(src: Uint8Array, png: Uint8Array, m: { title: string; la
     });
   }
 
-  const placement = await ts.placeQrAtEnd(png);
+  const placement = await ts.placeQrAtEnd(png, m.tpl4 ? "center" : "left");
   const qrPage = placement === "new_page" ? ts.pages.length - 1 : -1; // страница, где только QR
-  ts.numberPages(9);
+  ts.numberPages(m.tpl4 ? 12 : 9, m.tpl4 ? "top" : "bottom");
   const bytes = await ts.save();
 
   const issues = [...ts.issues];
@@ -1149,7 +1244,7 @@ async function fromDocx(src: Uint8Array, png: Uint8Array, m: { title: string; la
     let stream = "";
     out.forEach((p, i) => {
       const [, , x1, y1] = p.view;
-      const body = p.texts.filter((t) => t.str.trim() && t.y >= footerY);
+      const body = p.texts.filter((t) => t.str.trim() && t.y >= footerY && !(m.tpl4 && /^\d+$/.test(t.str.trim()) && t.y > y1 - mgPt.top));
       if (!body.length && i !== qrPage && !ts.pagesWithImages.has(i)) issues.push(`Пустая страница ${i + 1}`);
       if (body.some((t) => t.x < mgPt.left - 1 || t.x + t.w > x1 - mgPt.right + 1 || t.y > y1 - mgPt.top + 1)) issues.push(`Текст выходит за поля на странице ${i + 1}`);
       stream += normForCheck(body.map((t) => t.str).join(""));

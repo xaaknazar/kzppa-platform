@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, eq, lte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lte, max, sql } from "drizzle-orm";
 import { db, schema, type Tx } from "@/db/client";
 import { tally, type DecisionRule, type QuorumRule, OUTCOME_LABEL } from "@/domain/quorum";
 import { assertTransition, CASE, DOC_VERSION } from "@/domain/states";
@@ -14,7 +14,10 @@ import type { SessionUser } from "../auth";
 import { env } from "../env";
 import { buildProtocolPdf } from "../docs/protocol-pdf";
 import { buildFinalConclusionPdf } from "../docs/conclusion-pdf";
-import { verificationUrl } from "../docs/qr";
+import { qrPngBytes, verificationUrl } from "../docs/qr";
+import { applicantFromSub, buildConclusionTpl4Docx, displayNumber } from "../docs/conclusion-tpl4";
+
+const conclusionTitle = (lang: "ru" | "kk", supplementary: boolean) => (lang === "kk" ? (supplementary ? "Қосымша қорытынды" : "Қорытынды") : supplementary ? "Дополнительное заключение" : "Заключение");
 import { CHAIR_APPROVED, CHAIR_APPROVED_LABEL, signatureMode } from "@/domain/policies";
 
 /**
@@ -81,23 +84,37 @@ export async function preapproveDraft(user: SessionUser, input: { cycleId: strin
  * снимок состава и правила кворума/решения на дату открытия. Члены получают доступ
  * только к папке обсуждения этого цикла.
  */
-export async function openVoting(user: SessionUser, input: { cycleId: string; closesAt: string; materialVersionIds?: string[]; expectedVersion: number }) {
+/**
+ * FLOW-05 как в практике Комиссии: голосование открывается, и сначала персональное письмо уходит
+ * только председателю — он проверяет письмо и страницу голосования. Затем «Разослать всем»:
+ * письма уходят остальным участникам, срок (по умолчанию 24 часа) отсчитывается от рассылки.
+ * Режим «сразу всем» оставлен для случаев, когда проверка не нужна.
+ */
+export const DEFAULT_VOTE_HOURS = 24;
+/** Пока рассылки всем не было, срок условный: платформа не закроет голосование сама. */
+const PROVISIONAL_MS = 30 * 86400_000;
+
+export async function openVoting(user: SessionUser, input: { cycleId: string; closesAt?: string; hours?: number; testFirst?: boolean; materialVersionIds?: string[]; expectedVersion: number }) {
   const c0 = await db.query.cycles.findFirst({ where: eq(schema.cycles.id, input.cycleId) });
   return runCommand({ name: "cycle.open_vote", user, permission: { action: "cycle.open_vote", caseId: c0?.caseId } }, async ({ tx, actor, orgId }) => {
     const { cycle, kase } = await loadCycle(tx, input.cycleId, orgId);
     expectVersion(cycle.version, input.expectedVersion);
     if (cycle.state !== "preapproved" || !cycle.draftVersionId) throw new CommandError("Сначала предварительно одобрите проект");
-    const closesAt = new Date(input.closesAt);
-    if (!(closesAt.getTime() > Date.now())) throw new CommandError("Время окончания голосования должно быть в будущем");
+    const testFirst = input.testFirst !== false;
+    const now = Date.now();
+    const closesAt = testFirst ? new Date(now + PROVISIONAL_MS) : input.closesAt ? new Date(input.closesAt) : new Date(now + voteHours(input.hours) * 3600_000);
+    if (!(closesAt.getTime() > now)) throw new CommandError("Время окончания голосования должно быть в будущем");
     const org = await tx.query.organizations.findFirst({ where: eq(schema.organizations.id, orgId) });
     const members = await tx
-      .select({ id: schema.users.id, fullName: schema.users.fullName, email: schema.users.email })
+      .select({ id: schema.users.id, fullName: schema.users.fullName, email: schema.users.email, voteMail: schema.users.voteMail })
       .from(schema.orgRoles)
       .innerJoin(schema.users, eq(schema.users.id, schema.orgRoles.userId))
       // Голосуют действующие члены комиссии с правом голоса (тот же отбор, что в расчёте кворума).
       .where(and(eq(schema.orgRoles.organizationId, orgId), eq(schema.orgRoles.role, "member"), eq(schema.users.status, "active"), eq(schema.users.votingRight, true)))
       .orderBy(asc(schema.users.fullName));
     if (!members.length) throw new CommandError("Состав комиссии пуст");
+    const chairId = members.some((m) => m.id === user.id) ? user.id : kase.chairId;
+    if (testFirst && !members.some((m) => m.id === chairId)) throw new CommandError("Председатель не входит в состав с правом голоса — проверочное письмо отправить некому. Выберите «Сразу разослать всем».");
     const draft = await tx.query.documentVersions.findFirst({ where: eq(schema.documentVersions.id, cycle.draftVersionId) });
     const frozenManifest = { draft: { versionId: draft!.id, sha256: draft!.sha256, filename: draft!.filename }, materials: input.materialVersionIds ?? [] };
     await tx
@@ -110,6 +127,7 @@ export async function openVoting(user: SessionUser, input: { cycleId: string; cl
         decisionRule: org!.decisionRule,
         openedAt: new Date(),
         closesAt,
+        broadcastAt: testFirst ? null : new Date(),
         discussionNotifiedAt: new Date(),
         version: cycle.version + 1,
       })
@@ -117,11 +135,14 @@ export async function openVoting(user: SessionUser, input: { cycleId: string; cl
     // Пакетно: доступ к папке обсуждения и персональные приглашения (FLOW-05, FLOW-13).
     await tx.insert(schema.caseMembers).values(members.map((m) => ({ organizationId: orgId, caseId: kase.id, userId: m.id, role: "voter", cycleId: cycle.id, grantedBy: user.id })));
     const invitations = await Promise.all(members.map(async (m) => ({ organizationId: orgId, cycleId: cycle.id, memberId: m.id, token: (await sha256Hex(`${cycle.id}:${m.id}:${crypto.randomUUID()}`)).slice(0, 40), deliveryState: "pending" })));
-    const created = await tx.insert(schema.voteInvitations).values(invitations).onConflictDoNothing().returning({ id: schema.voteInvitations.id });
-    // FLOW-05: персональные письма-приглашения уходят с почты комиссии через outbox (повторы, без дублей).
+    const created = await tx.insert(schema.voteInvitations).values(invitations).onConflictDoNothing().returning({ id: schema.voteInvitations.id, memberId: schema.voteInvitations.memberId });
+    const noMail = new Set(members.filter((m) => !m.voteMail).map((m) => m.id));
+    // FLOW-05: персональные письма уходят с почты комиссии через outbox (повторы, без дублей).
     for (const inv of created) {
+      if (testFirst ? inv.memberId !== chairId : noMail.has(inv.memberId) && inv.memberId !== chairId) continue;
       await enqueue(tx, { orgId, type: "vote.invite", aggregateType: "cycle", aggregateId: cycle.id, payload: { invitationId: inv.id }, idempotencyKey: `vote.invite:${inv.id}` });
     }
+    if (!testFirst) await markNoMail(tx, cycle.id, [...noMail].filter((id) => id !== chairId));
     // Документ обсуждения доступен членам только на чтение.
     const draftDoc = await tx.query.documents.findFirst({ where: eq(schema.documents.id, draft!.documentId) });
     if (draftDoc) await tx.update(schema.documents).set({ area: "discussion", cycleId: cycle.id }).where(eq(schema.documents.id, draftDoc.id));
@@ -129,8 +150,86 @@ export async function openVoting(user: SessionUser, input: { cycleId: string; cl
       assertTransition(CASE, "case", kase.state as never, "review");
       await tx.update(schema.cases).set({ state: "review", updatedAt: new Date() }).where(eq(schema.cases.id, kase.id));
     }
-    await audit(tx, { orgId, actor, action: "cycle.open_vote", objectType: "cycle", objectId: cycle.id, caseId: kase.id, after: { composition: members.length, closesAt, draftSha256: draft!.sha256 } });
-    return { composition: members.length };
+    await audit(tx, { orgId, actor, action: "cycle.open_vote", objectType: "cycle", objectId: cycle.id, caseId: kase.id, after: { composition: members.length, closesAt, testFirst, draftSha256: draft!.sha256 } });
+    return { composition: members.length, testFirst };
+  });
+}
+
+function voteHours(h?: number) {
+  const n = Number(h ?? DEFAULT_VOTE_HOURS);
+  if (!Number.isFinite(n) || n < 1 || n > 24 * 14) throw new CommandError("Срок голосования — от 1 часа до 14 дней");
+  return n;
+}
+
+async function markNoMail(tx: Tx, cycleId: string, memberIds: string[]) {
+  if (!memberIds.length) return;
+  await tx.update(schema.voteInvitations).set({ deliveryState: "no_mail" }).where(and(eq(schema.voteInvitations.cycleId, cycleId), inArray(schema.voteInvitations.memberId, memberIds), isNull(schema.voteInvitations.sentAt)));
+}
+
+/** «Разослать всем»: письма остальным участникам; срок голосования — от этого момента. */
+export async function broadcastVoting(user: SessionUser, input: { cycleId: string; hours?: number; expectedVersion: number }) {
+  const c0 = await db.query.cycles.findFirst({ where: eq(schema.cycles.id, input.cycleId) });
+  return runCommand({ name: "cycle.broadcast_vote", user, permission: { action: "cycle.open_vote", caseId: c0?.caseId } }, async ({ tx, actor, orgId }) => {
+    const { cycle, kase } = await loadCycle(tx, input.cycleId, orgId);
+    expectVersion(cycle.version, input.expectedVersion);
+    if (cycle.state !== "voting") throw new CommandError("Голосование не открыто");
+    if (cycle.broadcastAt) throw new CommandError("Рассылка всем участникам уже выполнена");
+    const hours = voteHours(input.hours);
+    const now = new Date();
+    const closesAt = new Date(now.getTime() + hours * 3600_000);
+    await tx.update(schema.cycles).set({ broadcastAt: now, closesAt, version: cycle.version + 1 }).where(eq(schema.cycles.id, cycle.id));
+    const rows = await tx
+      .select({ id: schema.voteInvitations.id, memberId: schema.voteInvitations.memberId, voteMail: schema.users.voteMail })
+      .from(schema.voteInvitations)
+      .innerJoin(schema.users, eq(schema.users.id, schema.voteInvitations.memberId))
+      .where(and(eq(schema.voteInvitations.cycleId, cycle.id), isNull(schema.voteInvitations.sentAt), eq(schema.voteInvitations.deliveryState, "pending")));
+    let queued = 0;
+    for (const r of rows) {
+      if (!r.voteMail) continue;
+      await enqueue(tx, { orgId, type: "vote.invite", aggregateType: "cycle", aggregateId: cycle.id, payload: { invitationId: r.id }, idempotencyKey: `vote.invite:${r.id}` });
+      queued++;
+    }
+    await markNoMail(tx, cycle.id, rows.filter((r) => !r.voteMail).map((r) => r.memberId));
+    await audit(tx, { orgId, actor, action: "cycle.broadcast_vote", objectType: "cycle", objectId: cycle.id, caseId: kase.id, after: { queued, closesAt, hours } });
+    return { queued, closesAt: closesAt.toISOString() };
+  });
+}
+
+/**
+ * Второй (и следующий) тур: новый цикл в том же деле после завершённого голосования — новый проект
+ * от исполнителя (или прежний текст на повторное голосование), новые персональные ссылки.
+ * Протокол и голоса прошлого тура не меняются.
+ */
+export async function startNewRound(user: SessionUser, input: { cycleId: string; basis: string; reuseDraft?: boolean; expectedVersion: number }) {
+  const c0 = await db.query.cycles.findFirst({ where: eq(schema.cycles.id, input.cycleId) });
+  return runCommand({ name: "cycle.new_round", user, permission: { action: "cycle.open_vote", caseId: c0?.caseId } }, async ({ tx, actor, orgId }) => {
+    const { cycle, kase } = await loadCycle(tx, input.cycleId, orgId);
+    expectVersion(cycle.version, input.expectedVersion);
+    if (cycle.state !== "closed" || cycle.approvedAt) throw new CommandError("Новый тур открывается после завершённого голосования и до утверждения окончательной редакции");
+    if (kase.currentCycleId !== cycle.id) throw new CommandError("Новый тур уже открыт — обновите страницу");
+    const basis = input.basis.trim();
+    if (basis.length < 5) throw new CommandError("Укажите основание нового тура");
+    const [last] = await tx.select({ m: max(schema.cycles.number) }).from(schema.cycles).where(eq(schema.cycles.caseId, kase.id));
+    const [next] = await tx
+      .insert(schema.cycles)
+      .values({ organizationId: orgId, caseId: kase.id, number: (last?.m ?? 0) + 1, parentCycleId: cycle.id, roundOf: cycle.roundOf ?? cycle.id, supplementary: cycle.supplementary, basis, state: "preparation" })
+      .returning();
+    if (input.reuseDraft && cycle.draftVersionId) {
+      const v = await tx.query.documentVersions.findFirst({ where: eq(schema.documentVersions.id, cycle.draftVersionId) });
+      const d = v ? await tx.query.documents.findFirst({ where: eq(schema.documents.id, v.documentId) }) : null;
+      if (v && d) {
+        const [doc] = await tx.insert(schema.documents).values({ organizationId: orgId, caseId: kase.id, cycleId: next.id, category: "draft", title: d.title, lang: d.lang, area: "executor_workspace" }).returning();
+        await tx.insert(schema.documentVersions).values({ organizationId: orgId, documentId: doc.id, version: 1, state: "on_approval", blobId: v.blobId, sha256: v.sha256, size: v.size, format: v.format, filename: v.filename, authorId: v.authorId, createdFrom: v.id, generator: { kind: "carried_to_round", fromCycle: cycle.number } });
+      }
+    }
+    // Исполнитель снова присылает проект: поручение — в доработку (если оно было «проект представлен»).
+    const asg = await tx.query.assignments.findFirst({ where: and(eq(schema.assignments.caseId, kase.id), eq(schema.assignments.kind, "initial")), orderBy: desc(schema.assignments.createdAt) });
+    if (asg?.state === "draft_submitted" && !input.reuseDraft) await tx.update(schema.assignments).set({ state: "on_rework", version: asg.version + 1 }).where(eq(schema.assignments.id, asg.id));
+    const to = kase.state === "review" ? "rework" : kase.state;
+    if (to !== kase.state) assertTransition(CASE, "case", kase.state as never, to as never);
+    await tx.update(schema.cases).set({ currentCycleId: next.id, state: to, version: kase.version + 1, updatedAt: new Date() }).where(eq(schema.cases.id, kase.id));
+    await audit(tx, { orgId, actor, action: "cycle.new_round", objectType: "cycle", objectId: next.id, caseId: kase.id, basis, after: { parentCycle: cycle.number, number: next.number, reuseDraft: !!input.reuseDraft } });
+    return { cycleId: next.id, number: next.number };
   });
 }
 
@@ -324,7 +423,7 @@ export async function prepareSignablePdf(user: SessionUser, input: { cycleId: st
       .returning();
     const [ver] = await tx
       .insert(schema.documentVersions)
-      .values({ organizationId: orgId, documentId: convDoc.id, version: 1, state: "working", format: "pdf", filename: `Заключение №${(cycle.conclusionNumber ?? "").replace(/\//g, "-")}.pdf`, createdFrom: source.id, authorId: user.id })
+      .values({ organizationId: orgId, documentId: convDoc.id, version: 1, state: "working", format: "pdf", filename: `${conclusionTitle(((kase.conclusionLang ?? kase.lang) === "kk" ? "kk" : "ru"), cycle.supplementary)} № ${displayNumber(cycle.conclusionNumber ?? "").replace(/\//g, "-")} — с QR.pdf`, createdFrom: source.id, authorId: user.id })
       .returning();
     const manifest: QrManifest = {
       caseId: kase.id,
@@ -346,10 +445,34 @@ export async function prepareSignablePdf(user: SessionUser, input: { cycleId: st
     const token = (await sha256Hex(`${ver.id}:${crypto.randomUUID()}`)).slice(0, 32);
     const qrUrl = verificationUrl(token, manifestHash);
     const src = await readBlob(source.blobId, tx);
-    const built = await buildFinalConclusionPdf({ source: { bytes: src.bytes, format: fmt as "pdf" | "docx", filename: source.filename ?? "conclusion" }, qrUrl, lang: ((kase.conclusionLang ?? kase.lang) as "ru" | "kk") ?? "ru" });
+    const lang = (((kase.conclusionLang ?? kase.lang) as "ru" | "kk") ?? "ru") === "kk" ? "kk" : "ru";
+    // Шаблон Комиссии №4: заключение из Word исполнителя переоформляется (текст не меняется) —
+    // блок «Утверждаю», № заключения, город/дата, подпись, QR. Итог: PDF (в РКА) и DOCX с тем же QR.
+    let tpl: { sub: string[]; issues: string[]; docxWithQr: Uint8Array } | null = null;
+    let pdfSource: { bytes: Uint8Array; format: "pdf" | "docx"; filename: string } = { bytes: src.bytes, format: fmt as "pdf" | "docx", filename: source.filename ?? "conclusion" };
+    if (fmt === "docx") {
+      const base = { source: src.bytes, lang, number: cycle.conclusionNumber!, approvedDate: cycle.conclusionDate!, chairFullName: chair?.fullName ?? "", applicant: kase.applicant, executorFullName: exec?.fullName ?? null, supplementary: cycle.supplementary } as const;
+      try {
+        const plain = await buildConclusionTpl4Docx(base);
+        const withQr = await buildConclusionTpl4Docx({ ...base, qrPng: await qrPngBytes(qrUrl, 600) });
+        if (plain.issues.some((x) => x.startsWith("Текст основной части"))) throw new Error(plain.issues.join("; "));
+        tpl = { sub: plain.sub, issues: plain.issues, docxWithQr: withQr.bytes };
+        pdfSource = { bytes: plain.bytes, format: "docx", filename: `${conclusionTitle(lang, cycle.supplementary)} № ${displayNumber(cycle.conclusionNumber!)}.docx` };
+      } catch (e) {
+        throw new CommandError(`Оформление по шаблону №4 не удалось: ${(e as Error).message}`);
+      }
+    }
+    const built = await buildFinalConclusionPdf({ source: pdfSource, qrUrl, lang, template: tpl ? "tpl4" : undefined });
     if (!built.textCheck.ok) throw new CommandError(`Проверка PDF не пройдена: ${built.textCheck.issues.join("; ")}`);
     const blob = await putImmutable(orgId, built.bytes, "application/pdf", undefined, tx);
-    await tx.update(schema.documentVersions).set({ blobId: blob.id, sha256: blob.sha256, size: blob.size, generator: { ...built.generator, qrPlacement: built.qrPlacement, pages: built.pages, envAppUrl: env.appUrl } }).where(eq(schema.documentVersions.id, ver.id));
+    const applicantGenitive = tpl ? applicantFromSub(tpl.sub, lang) : null;
+    await tx.update(schema.documentVersions).set({ blobId: blob.id, sha256: blob.sha256, size: blob.size, generator: { ...built.generator, qrPlacement: built.qrPlacement, pages: built.pages, envAppUrl: env.appUrl, applicantGenitive, templateNotes: tpl?.issues ?? [] } }).where(eq(schema.documentVersions.id, ver.id));
+    if (tpl) {
+      // DOCX с QR — для правки и архива (в РКА уходит PDF, как в практике).
+      const dblob = await putImmutable(orgId, tpl.docxWithQr, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", undefined, tx);
+      const [dd] = await tx.insert(schema.documents).values({ organizationId: orgId, caseId: kase.id, cycleId: cycle.id, category: "conclusion", title: `${conclusionTitle(lang, cycle.supplementary)} № ${displayNumber(cycle.conclusionNumber!)} (Word)`, lang, area: "signed" }).returning();
+      await tx.insert(schema.documentVersions).values({ organizationId: orgId, documentId: dd.id, version: 1, state: "approved", blobId: dblob.id, sha256: dblob.sha256, size: dblob.size, format: "docx", filename: `${conclusionTitle(lang, cycle.supplementary)} № ${displayNumber(cycle.conclusionNumber!).replace(/\//g, "-")} — с QR.docx`, createdFrom: source.id, authorId: user.id, generator: { kind: "conclusion_tpl4_docx", pdfVersionId: ver.id } });
+    }
     await setVersionState(tx, ver.id, "on_approval");
     await setVersionState(tx, ver.id, "approved");
     await setVersionState(tx, ver.id, "ready_to_sign");

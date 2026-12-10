@@ -397,7 +397,8 @@ export const assignments = pgTable(
     caseId: uuid("case_id").notNull().references(() => cases.id),
     cycleId: uuid("cycle_id"),
     kind: text("kind").notNull().default("initial"), // initial | finalization
-    executorId: uuid("executor_id").notNull().references(() => users.id),
+    executorId: uuid("executor_id").notNull().references(() => users.id), // ответственный исполнитель
+    coExecutorIds: jsonb("co_executor_ids").$type<string[]>().notNull().default([]), // соисполнители (коллективное поручение)
     preparedBy: uuid("prepared_by"),
     assignedBy: uuid("assigned_by"), // председатель — решение AE
     assignedAt: ts("assigned_at"), // H

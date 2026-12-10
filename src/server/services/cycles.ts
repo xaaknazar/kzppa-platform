@@ -450,8 +450,13 @@ export async function prepareSignablePdf(user: SessionUser, input: { cycleId: st
     // блок «Утверждаю», № заключения, город/дата, подпись, QR. Итог: PDF (в РКА) и DOCX с тем же QR.
     let tpl: { sub: string[]; issues: string[]; docxWithQr: Uint8Array } | null = null;
     let pdfSource: { bytes: Uint8Array; format: "pdf" | "docx"; filename: string } = { bytes: src.bytes, format: fmt as "pdf" | "docx", filename: source.filename ?? "conclusion" };
+    // Коллективное поручение: подписи всех исполнителей, если их нет в проекте.
+    const lastAsg = await tx.query.assignments.findFirst({ where: and(eq(schema.assignments.caseId, kase.id), eq(schema.assignments.kind, "initial")), orderBy: desc(schema.assignments.createdAt) });
+    const teamIds = lastAsg ? [lastAsg.executorId, ...((lastAsg.coExecutorIds as string[] | null) ?? [])] : [];
+    const teamRows = teamIds.length ? await tx.query.users.findMany({ where: inArray(schema.users.id, teamIds) }) : [];
+    const teamNames = teamIds.map((id) => teamRows.find((u) => u.id === id)?.fullName).filter((x): x is string => !!x);
     if (fmt === "docx") {
-      const base = { source: src.bytes, lang, number: cycle.conclusionNumber!, approvedDate: cycle.conclusionDate!, chairFullName: chair?.fullName ?? "", applicant: kase.applicant, executorFullName: exec?.fullName ?? null, supplementary: cycle.supplementary } as const;
+      const base = { source: src.bytes, lang, number: cycle.conclusionNumber!, approvedDate: cycle.conclusionDate!, chairFullName: chair?.fullName ?? "", applicant: kase.applicant, executorFullName: exec?.fullName ?? null, executorFullNames: teamNames, supplementary: cycle.supplementary } as const;
       try {
         const plain = await buildConclusionTpl4Docx(base);
         const withQr = await buildConclusionTpl4Docx({ ...base, qrPng: await qrPngBytes(qrUrl, 600) });

@@ -2,6 +2,7 @@ import Link from "next/link";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { db, schema } from "@/db/client";
 import { requireUser } from "@/server/auth";
+import { assignedTo } from "@/server/queries";
 import { Badge, Empty, PageHeader, Section, fmtDate, type Tone } from "@/components/ui";
 import { formatBase } from "@/domain/numbering";
 import { ASSIGNMENT_STATE_LABEL } from "@/domain/states";
@@ -28,7 +29,7 @@ export default async function MyAssignmentsPage() {
     .select({ a: schema.assignments, c: schema.cases })
     .from(schema.assignments)
     .innerJoin(schema.cases, eq(schema.cases.id, schema.assignments.caseId))
-    .where(and(eq(schema.assignments.executorId, u.id), eq(schema.assignments.organizationId, u.orgId), inArray(schema.assignments.state, VISIBLE)))
+    .where(and(assignedTo(u.id), eq(schema.assignments.organizationId, u.orgId), inArray(schema.assignments.state, VISIBLE)))
     .orderBy(desc(schema.assignments.createdAt));
 
   const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Almaty" });

@@ -27,6 +27,8 @@ export function inviteText(p: {
   caseNo: string;
   applicant: string;
   executor?: string | null;
+  /** Коллективное поручение: все исполнители (первым — ответственный). */
+  executors?: string[];
   round: number;
   link: string;
   start: Date | null;
@@ -41,9 +43,11 @@ export function inviteText(p: {
   const round = p.round > 1 ? (kk ? ` (${p.round}-тур)` : ` (${p.round}-й тур)`) : "";
   const subject = kk ? `РАА Комиссиясы — № ${n} өтініш бойынша дауыс беру (${p.applicant})` : `Комиссия РКА — голосование по обращению № ${n} (${p.applicant})`;
   const greet = kk ? p.greetKk : p.greetRu;
+  const many = (p.executors?.length ?? 0) > 1;
+  const who = many ? p.executors!.join(", ") : p.executor;
   const lead = kk
-    ? `РАА Комиссиясының дауыс беруіне адвокат ${p.applicant} № ${n} өтініші бойынша қорытынды шығарылады${round}.${p.executor ? ` Орындаушы — ${p.executor}.` : ""}`
-    : `На голосование Комиссии РКА выносится заключение по обращению № ${n} адвоката ${p.applicant}${round}.${p.executor ? ` Исполнитель — ${p.executor}.` : ""}`;
+    ? `РАА Комиссиясының дауыс беруіне адвокат ${p.applicant} № ${n} өтініші бойынша қорытынды шығарылады${round}.${who ? ` ${many ? "Орындаушылар" : "Орындаушы"} — ${who}.` : ""}`
+    : `На голосование Комиссии РКА выносится заключение по обращению № ${n} адвоката ${p.applicant}${round}.${who ? ` ${many ? "Исполнители" : "Исполнитель"} — ${who}.` : ""}`;
   const linkLabel = kk ? "Сіздің жеке сілтемеңіз (қорытынды, материалдар және дауыс беру):" : "Ваша персональная ссылка (заключение, материалы и голосование):";
   const options = kk
     ? "Жауап нұсқалары: «Жақтаймын», «Қарсымын», «Қалыс қаламын». Жеке сілтемені басқа адамдарға жібермеуіңізді сұраймыз. Кіру қажет емес; берілген дауыс өзгертілмейді."

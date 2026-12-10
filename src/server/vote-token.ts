@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import { db, schema } from "@/db/client";
 import { loadUserById } from "./auth";
 import { discussion } from "./queries";
@@ -29,8 +29,10 @@ export async function voteTokenView(token: string) {
   const d = await discussion(r.user, r.inv.cycleId);
   if (!d) return null;
   const asg = await db.query.assignments.findFirst({ where: and(eq(schema.assignments.caseId, d.kase.id), eq(schema.assignments.kind, "initial")), orderBy: desc(schema.assignments.createdAt) });
-  const executor = asg ? await db.query.users.findFirst({ where: eq(schema.users.id, asg.executorId) }) : null;
+  const ids = asg ? [asg.executorId, ...((asg.coExecutorIds as string[] | null) ?? [])] : [];
+  const team = ids.length ? await db.query.users.findMany({ where: inArray(schema.users.id, ids) }) : [];
+  const names = ids.map((id) => team.find((u) => u.id === id)?.fullName).filter(Boolean) as string[];
   // Первое открытие ссылки — отдельное событие (не голос).
   if (!r.inv.openedAt) await db.update(schema.voteInvitations).set({ openedAt: new Date() }).where(eq(schema.voteInvitations.id, r.inv.id)).catch(() => undefined);
-  return { ...d, inv: r.inv, user: r.user, executorName: executor?.fullName ?? null };
+  return { ...d, inv: r.inv, user: r.user, executorName: names.length ? names.join(", ") : null, executorCount: names.length };
 }

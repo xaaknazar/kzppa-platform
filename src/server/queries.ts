@@ -7,6 +7,9 @@ import type { SessionUser } from "./auth";
 import { caseIntakeCompleteness, toManifestItem } from "./services/cases";
 import { summarizeManifest } from "@/domain/manifest";
 
+/** Поручение адресовано пользователю: он ответственный исполнитель или соисполнитель. */
+export const assignedTo = (userId: string) => or(eq(schema.assignments.executorId, userId), sql`${schema.assignments.coExecutorIds} @> ${JSON.stringify([userId])}::jsonb`)!;
+
 /**
  * Чтение для интерфейса. Права применяются ДО выдачи данных, фрагментов и счётчиков
  * (UI-05, SEC-05): пользователь не узнаёт о недоступном деле даже по количеству.
@@ -27,7 +30,7 @@ export async function navCounts(u: SessionUser) {
   }
   const myVotes = await openVotesFor(u);
   out.votes = myVotes.filter((v) => !v.voted).length;
-  const my = await db.select({ n: count() }).from(schema.assignments).where(and(eq(schema.assignments.executorId, u.id), inArray(schema.assignments.state, ["sent", "receipt_confirmed", "in_work", "on_rework"])));
+  const my = await db.select({ n: count() }).from(schema.assignments).where(and(assignedTo(u.id), inArray(schema.assignments.state, ["sent", "receipt_confirmed", "in_work", "on_rework"])));
   out.my = my[0].n;
   return out;
 }
@@ -100,7 +103,7 @@ export async function dashboard(u: SessionUser) {
     .select({ a: schema.assignments, c: schema.cases })
     .from(schema.assignments)
     .innerJoin(schema.cases, eq(schema.cases.id, schema.assignments.caseId))
-    .where(and(eq(schema.assignments.executorId, u.id), inArray(schema.assignments.state, ["sent", "receipt_confirmed", "in_work", "on_rework", "draft_submitted"])));
+    .where(and(assignedTo(u.id), inArray(schema.assignments.state, ["sent", "receipt_confirmed", "in_work", "on_rework", "draft_submitted"])));
   const stateCounts = staff(u)
     ? await db.select({ state: schema.cases.state, n: count() }).from(schema.cases).where(eq(schema.cases.organizationId, orgId)).groupBy(schema.cases.state)
     : [];
@@ -134,7 +137,10 @@ export async function caseDetail(u: SessionUser, caseId: string) {
   const votes = cycles.length ? await db.query.votes.findMany({ where: inArray(schema.votes.cycleId, cycles.map((c) => c.id)) }) : [];
   const completeness = await caseIntakeCompleteness(db, caseId);
   const manifests = new Map(messages.map((m) => [m.id, summarizeManifest(attachments.filter((a) => a.messageId === m.id).map(toManifestItem))]));
-  return { kase, messages, attachments, manifests, documents, cycles, assignments, outgoings, members, cards, signs, audits, tasks, users, votes, completeness };
+  // Исполнителями могут быть только члены утверждённого состава (не технический администратор).
+  const roleRows = await db.select({ userId: schema.orgRoles.userId }).from(schema.orgRoles).where(and(eq(schema.orgRoles.organizationId, u.orgId), inArray(schema.orgRoles.role, ["member", "chair", "secretary"])));
+  const commissionIds = new Set(roleRows.map((r) => r.userId));
+  return { kase, messages, attachments, manifests, documents, cycles, assignments, outgoings, members, cards, signs, audits, tasks, users, votes, completeness, commissionIds };
 }
 
 /** Рабочая область исполнителя: только порученные материалы, без корня и полной переписки. */
@@ -148,7 +154,7 @@ export async function executorWorkspace(u: SessionUser, caseId: string) {
     .innerJoin(schema.documentVersions, eq(schema.documentVersions.documentId, schema.documents.id))
     .where(and(eq(schema.documents.caseId, caseId), inArray(schema.documents.area, ["executor_workspace", "discussion"]), isNull(schema.documentVersions.deletedAt)))
     .orderBy(asc(schema.documentVersions.createdAt));
-  const assignment = await db.query.assignments.findFirst({ where: and(eq(schema.assignments.caseId, caseId), eq(schema.assignments.executorId, u.id)), orderBy: desc(schema.assignments.createdAt) });
+  const assignment = await db.query.assignments.findFirst({ where: and(eq(schema.assignments.caseId, caseId), assignedTo(u.id)), orderBy: desc(schema.assignments.createdAt) });
   const org = await db.query.organizations.findFirst({ where: eq(schema.organizations.id, u.orgId) });
   return { kase, docs, assignment, org };
 }

@@ -44,17 +44,26 @@ async function workspaceMaterialVersions(tx: Tx, caseId: string) {
   return rows.map((r) => r.id);
 }
 
+/** Все исполнители поручения: ответственный первым, затем соисполнители (коллективное поручение). */
+export async function assignmentTeam(tx: Tx, asg: { executorId: string; coExecutorIds?: unknown }) {
+  const ids = [asg.executorId, ...((asg.coExecutorIds as string[] | null) ?? []).filter((x) => x !== asg.executorId)];
+  const rows = await tx.query.users.findMany({ where: inArray(schema.users.id, ids) });
+  return ids.map((id) => rows.find((r) => r.id === id)).filter((x): x is NonNullable<typeof x> => !!x);
+}
+
 async function buildLetter(tx: Tx, asg: typeof schema.assignments.$inferSelect) {
   const kase = await tx.query.cases.findFirst({ where: eq(schema.cases.id, asg.caseId) });
-  const exec = await tx.query.users.findFirst({ where: eq(schema.users.id, asg.executorId) });
+  const team = await assignmentTeam(tx, asg);
+  const exec = team[0];
   const org = await tx.query.organizations.findFirst({ where: eq(schema.organizations.id, asg.organizationId) });
   const chair = kase?.chairId ? await tx.query.users.findFirst({ where: eq(schema.users.id, kase.chairId) }) : null;
   if (!kase || !exec || !org) throw new CommandError("Не найдены данные дела или исполнителя");
   const lang = asg.lang as Lang;
   const firstName = lang === "kk" ? exec.addressKk ?? exec.firstName : exec.firstName;
-  if (!firstName) throw new CommandError(`В профиле ${exec.fullName} не подтверждено обращение по имени${lang === "kk" ? " на казахском" : " и отчеству"}. Заполните его в составе комиссии.`);
+  if (!firstName && team.length < 2) throw new CommandError(`В профиле ${exec.fullName} не подтверждено обращение по имени${lang === "kk" ? " на казахском" : " и отчеству"}. Заполните его в составе комиссии.`);
   const letter = assignmentLetter(lang, {
-    addressee: { firstName, patronymic: lang === "kk" ? null : exec.patronymic },
+    addressee: { firstName: firstName ?? "", patronymic: lang === "kk" ? null : exec.patronymic },
+    executors: team.length > 1 ? team.map((u) => (lang === "kk" ? u.fullNameKk || u.fullName : u.fullName)) : undefined,
     caseNumber: formatBase(kase.number),
     applicant: kase.applicant,
     rkaNumber: kase.rkaNumber ?? "—",
@@ -70,7 +79,7 @@ async function buildLetter(tx: Tx, asg: typeof schema.assignments.$inferSelect) 
   });
   const materialVersionIds = await workspaceMaterialVersions(tx, kase.id);
   const hash = await assignmentHash({
-    to: exec.email,
+    to: team.map((u) => u.email).join(", "),
     lang,
     subject: letter.subject,
     bodyText: letter.text,
@@ -78,7 +87,7 @@ async function buildLetter(tx: Tx, asg: typeof schema.assignments.$inferSelect) 
     workspaceLink: asg.workspaceLink ?? workspaceLink(kase.id),
     materialVersionIds,
   });
-  return { letter, hash, materialVersionIds, exec, kase, org };
+  return { letter, hash, materialVersionIds, exec, team, kase, org };
 }
 
 async function setState(tx: Tx, asg: { id: string; state: string; version: number }, to: AssignmentState, patch: Partial<typeof schema.assignments.$inferInsert> = {}) {
@@ -95,7 +104,7 @@ async function setState(tx: Tx, asg: { id: string; state: string; version: numbe
  */
 export async function assignExecutor(
   user: SessionUser,
-  input: { caseId: string; executorId: string; deadline: string; task: string; lang?: Lang | null; kind?: "initial" | "finalization"; idempotencyKey: string },
+  input: { caseId: string; executorId: string; coExecutorIds?: string[]; deadline: string; task: string; lang?: Lang | null; kind?: "initial" | "finalization"; idempotencyKey: string },
 ) {
   return runCommand({ name: "assignment.assign", user, idempotencyKey: input.idempotencyKey, permission: { action: "case.assign_executor", caseId: input.caseId } }, async ({ tx, actor, orgId }) => {
     const kase = await tx.query.cases.findFirst({ where: and(eq(schema.cases.id, input.caseId), eq(schema.cases.organizationId, orgId)) });
@@ -105,6 +114,17 @@ export async function assignExecutor(
     const isMember = await tx.query.orgRoles.findFirst({ where: and(eq(schema.orgRoles.userId, exec.id), inArray(schema.orgRoles.role, ["member", "chair", "secretary"])) });
     if (!isMember) throw new CommandError("Исполнитель должен входить в утверждённый состав комиссии");
     if (!exec.emailVerified && process.env.AUTH_MODE !== "demo") throw new CommandError(`Адрес ${exec.email} не подтверждён. Подтвердите его в составе комиссии.`);
+    // Соисполнители (коллективное поручение): те же требования, что к ответственному.
+    const coIds = [...new Set((input.coExecutorIds ?? []).filter((x) => x && x !== exec.id))];
+    if (coIds.length > 9) throw new CommandError("Не более 10 исполнителей в одном поручении");
+    const co = coIds.length ? await tx.query.users.findMany({ where: and(inArray(schema.users.id, coIds), eq(schema.users.organizationId, orgId), eq(schema.users.status, "active")) }) : [];
+    if (co.length !== coIds.length) throw new CommandError("Соисполнитель не найден среди действующего состава комиссии");
+    for (const c of co) {
+      const m = await tx.query.orgRoles.findFirst({ where: and(eq(schema.orgRoles.userId, c.id), inArray(schema.orgRoles.role, ["member", "chair", "secretary"])) });
+      if (!m) throw new CommandError(`${c.fullName} не входит в утверждённый состав комиссии`);
+      if (!c.emailVerified && process.env.AUTH_MODE !== "demo") throw new CommandError(`Адрес ${c.email} (${c.fullName}) не подтверждён. Подтвердите его в составе комиссии.`);
+    }
+    const team = [exec, ...coIds.map((id) => co.find((c) => c.id === id)!)];
     if (!input.task.trim()) throw new CommandError("Опишите предмет поручения");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(input.deadline)) throw new CommandError("Укажите срок");
     const lang = (input.lang ?? kase.lang) as Lang | null;
@@ -119,7 +139,7 @@ export async function assignExecutor(
 
     // Замена прежнего исполнителя: история сохраняется, права отзываются по политике.
     const prevExec = await tx.query.caseMembers.findMany({ where: and(eq(schema.caseMembers.caseId, kase.id), eq(schema.caseMembers.role, "executor"), eq(schema.caseMembers.active, true), ne(schema.caseMembers.userId, exec.id)) });
-    for (const p of prevExec) {
+    for (const p of prevExec.filter((x) => !coIds.includes(x.userId))) {
       if ((input.kind ?? "initial") === "initial") {
         await tx.update(schema.caseMembers).set({ active: false, revokedAt: new Date() }).where(eq(schema.caseMembers.id, p.id));
         await audit(tx, { orgId, actor, action: "access.revoke", objectType: "case_member", objectId: p.id, caseId: kase.id, basis: "Замена исполнителя" });
@@ -134,6 +154,7 @@ export async function assignExecutor(
         cycleId: kase.currentCycleId,
         kind: input.kind ?? "initial",
         executorId: exec.id,
+        coExecutorIds: coIds,
         preparedBy: user.id,
         assignedBy: user.id,
         assignedAt: new Date(),
@@ -145,26 +166,28 @@ export async function assignExecutor(
       })
       .returning();
     const a = { ...asg };
-    await audit(tx, { orgId, actor, action: "assignment.assign", objectType: "assignment", objectId: asg.id, caseId: kase.id, after: { executor: exec.fullName, deadline: input.deadline, lang } });
+    await audit(tx, { orgId, actor, action: "assignment.assign", objectType: "assignment", objectId: asg.id, caseId: kase.id, after: { executor: exec.fullName, coExecutors: team.slice(1).map((u) => u.fullName), deadline: input.deadline, lang } });
 
     // Выдача доступа к рабочей области (серверное представление с независимой проверкой прав).
     await setState(tx, a, "access_granting");
-    const existing = await tx.query.caseMembers.findFirst({ where: and(eq(schema.caseMembers.caseId, kase.id), eq(schema.caseMembers.userId, exec.id), eq(schema.caseMembers.role, "executor"), eq(schema.caseMembers.active, true)) });
-    if (!existing) {
-      await tx.insert(schema.caseMembers).values({ organizationId: orgId, caseId: kase.id, userId: exec.id, role: "executor", grantedBy: user.id });
+    // Доступ к рабочей области — каждому исполнителю; затем независимая перепроверка прав (ACL-04).
+    let workspaceOk = true;
+    let rootClosed = true;
+    for (const m of team) {
+      const existing = await tx.query.caseMembers.findFirst({ where: and(eq(schema.caseMembers.caseId, kase.id), eq(schema.caseMembers.userId, m.id), eq(schema.caseMembers.role, "executor"), eq(schema.caseMembers.active, true)) });
+      if (!existing) await tx.insert(schema.caseMembers).values({ organizationId: orgId, caseId: kase.id, userId: m.id, role: "executor", grantedBy: user.id });
+      const p = await principalFor(tx, m.id);
+      workspaceOk &&= can(p, "case.read_workspace", { caseId: kase.id });
+      rootClosed &&= !can(p, "case.read_root", { caseId: kase.id }) || p.orgRoles.some((r) => r === "chair" || r === "secretary");
     }
-    // ACL-04: перечитать фактические права и проверить, что корень закрыт.
-    const p = await principalFor(tx, exec.id);
-    const workspaceOk = can(p, "case.read_workspace", { caseId: kase.id });
-    const rootClosed = !can(p, "case.read_root", { caseId: kase.id }) || p.orgRoles.some((r) => r === "chair" || r === "secretary");
-    const accessResult = { checkedAt: new Date().toISOString(), workspace: workspaceOk, rootClosed, publicLinks: false, area: "executor_workspace" };
+    const accessResult = { checkedAt: new Date().toISOString(), workspace: workspaceOk, rootClosed, publicLinks: false, area: "executor_workspace", executors: team.length };
     if (!workspaceOk || !rootClosed) {
       await setState(tx, a, "access_error", { accessResult });
       await tx.insert(schema.tasks).values({ organizationId: orgId, caseId: kase.id, kind: "access_error", title: `Ошибка выдачи доступа исполнителю по делу №${formatBase(kase.number)}`, assigneeRole: "chair", objectType: "assignment", objectId: asg.id, dedupKey: `access_error:${asg.id}` }).onConflictDoNothing();
       throw new CommandError("Доступ исполнителю не подтверждён проверкой прав — отправка заблокирована");
     }
     await setState(tx, a, "access_verified", { accessResult });
-    await audit(tx, { orgId, actor, action: "access.grant", objectType: "case_member", objectId: exec.id, caseId: kase.id, after: accessResult });
+    for (const m of team) await audit(tx, { orgId, actor, action: "access.grant", objectType: "case_member", objectId: m.id, caseId: kase.id, after: accessResult });
 
     // Черновик поручения на языке обращения.
     const built = await buildLetter(tx, { ...asg, state: a.state, version: a.version });
@@ -191,14 +214,14 @@ export async function editAssignmentLetter(user: SessionUser, input: { assignmen
     if (!asg) throw new CommandError("Поручение не найдено");
     expectVersion(asg.version, input.expectedVersion);
     if (!["text_on_approval", "draft_ready", "approved_to_send"].includes(asg.state)) throw new CommandError("Текст отправленного поручения изменить нельзя");
-    const exec = await tx.query.users.findFirst({ where: eq(schema.users.id, asg.executorId) });
+    const team = await assignmentTeam(tx, asg);
     const deadline = input.deadline ?? asg.deadline;
     const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
     const html = input.text
       .split(/\n{2,}/)
       .map((p) => `<p style="margin:0 0 12px;font:15px/1.55 Arial,sans-serif;color:#17202b">${esc(p).replace(/\n/g, "<br>").replace(esc(asg.workspaceLink ?? ""), `<a href="${asg.workspaceLink}">${asg.lang === "kk" ? "Электрондық іске өту" : "Открыть электронное дело"}</a>`)}</p>`)
       .join("");
-    const hash = await assignmentHash({ to: exec!.email, lang: asg.lang as Lang, subject: input.subject, bodyText: input.text, deadline: deadline ?? "", workspaceLink: asg.workspaceLink ?? "", materialVersionIds: (asg.materialVersionIds as string[]) ?? [] });
+    const hash = await assignmentHash({ to: team.map((u) => u.email).join(", "), lang: asg.lang as Lang, subject: input.subject, bodyText: input.text, deadline: deadline ?? "", workspaceLink: asg.workspaceLink ?? "", materialVersionIds: (asg.materialVersionIds as string[]) ?? [] });
     const state = asg.state === "approved_to_send" ? "text_on_approval" : asg.state;
     await tx.update(schema.assignments).set({ letterSubject: input.subject, letterText: input.text, letterHtml: html, letterHash: hash, deadline, approval: null, state, version: asg.version + 1 }).where(eq(schema.assignments.id, asg.id));
     await audit(tx, { orgId: asg.organizationId, actor, action: "assignment.edit_letter", objectType: "assignment", objectId: asg.id, objectVersion: asg.version + 1, caseId: asg.caseId, after: { hash, approvalReset: !!asg.approval } });
@@ -217,22 +240,25 @@ export async function approveAndSendAssignment(user: SessionUser, input: { assig
     if (!asg) throw new CommandError("Поручение не найдено");
     if (asg.state !== "text_on_approval") throw new CommandError(`Поручение в состоянии «${asg.state}» — утверждение невозможно`);
     // Пересчитать хеш по текущим данным (адресат, материалы могли измениться).
-    const exec = await tx.query.users.findFirst({ where: eq(schema.users.id, asg.executorId) });
+    const team = await assignmentTeam(tx, asg);
+    const emails = team.map((u) => u.email);
     const materialVersionIds = await workspaceMaterialVersions(tx, asg.caseId);
-    const currentHash = await assignmentHash({ to: exec!.email, lang: asg.lang as Lang, subject: asg.letterSubject ?? "", bodyText: asg.letterText ?? "", deadline: asg.extendedUntil ?? asg.deadline ?? "", workspaceLink: asg.workspaceLink ?? "", materialVersionIds });
+    const currentHash = await assignmentHash({ to: emails.join(", "), lang: asg.lang as Lang, subject: asg.letterSubject ?? "", bodyText: asg.letterText ?? "", deadline: asg.extendedUntil ?? asg.deadline ?? "", workspaceLink: asg.workspaceLink ?? "", materialVersionIds });
     if (currentHash !== input.shownHash) {
       await tx.update(schema.assignments).set({ letterHash: currentHash, materialVersionIds, version: asg.version + 1 }).where(eq(schema.assignments.id, asg.id));
       throw new CommandError("Содержимое поручения изменилось после показа (адресат, срок, ссылка или материалы). Проверьте текст и утвердите снова.");
     }
     // Повторная сверка прав (FLOW-10).
-    const p = await principalFor(tx, exec!.id);
-    if (!can(p, "case.read_workspace", { caseId: asg.caseId })) throw new CommandError("Доступ исполнителя к рабочей области не подтверждён — отправка заблокирована");
+    for (const m of team) {
+      const p = await principalFor(tx, m.id);
+      if (!can(p, "case.read_workspace", { caseId: asg.caseId })) throw new CommandError(`Доступ исполнителя ${m.fullName} к рабочей области не подтверждён — отправка заблокирована`);
+    }
 
     const approval: Approval = { approvedHash: currentHash, approvedBy: user.id, approvedAt: new Date().toISOString() };
     const a = { id: asg.id, state: asg.state, version: asg.version };
     await setState(tx, a, "approved_to_send", { approval, letterHash: currentHash });
     const org = await tx.query.organizations.findFirst({ where: eq(schema.organizations.id, orgId) });
-    const snapshot = { from: org!.officialSender, to: [exec!.email], cc: [], bcc: [], subject: asg.letterSubject ?? "", bodyText: asg.letterText ?? "", outgoingNumber: null, outgoingDate: null, files: [] };
+    const snapshot = { from: org!.officialSender, to: emails, cc: [], bcc: [], subject: asg.letterSubject ?? "", bodyText: asg.letterText ?? "", outgoingNumber: null, outgoingDate: null, files: [] };
     const pkgHash = await packageHash(snapshot);
     const [out] = await tx
       .insert(schema.outgoings)
@@ -243,7 +269,7 @@ export async function approveAndSendAssignment(user: SessionUser, input: { assig
         kind: "assignment",
         lang: asg.lang,
         fromAddr: org!.officialSender,
-        toAddrs: [exec!.email], // OUT-05: без остальных членов в копии
+        toAddrs: emails, // OUT-05: только исполнители поручения (при коллективном — все соисполнители), без остальных членов
         subject: snapshot.subject,
         bodyText: snapshot.bodyText,
         bodyHtml: asg.letterHtml,

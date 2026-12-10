@@ -70,7 +70,12 @@ export default async function CasePage({ params, searchParams }: { params: Promi
   const route = computeRoute(d, cycle.id);
   const chair = isChair(u);
   const name = (id?: string | null) => d.users.find((x) => x.id === id)?.fullName ?? "—";
-  const executors = d.users.filter((x) => x.status === "active");
+  /** «Ответственный (отв.), соисполнитель, …» — коллективное поручение. */
+  const teamNames = (a: { executorId: string; coExecutorIds?: unknown }) => {
+    const co = ((a.coExecutorIds as string[] | null) ?? []).filter((x) => x !== a.executorId);
+    return co.length ? [`${name(a.executorId)} (отв.)`, ...co.map((x) => name(x))].join(", ") : name(a.executorId);
+  };
+  const executors = d.users.filter((x) => x.status === "active" && d.commissionIds.has(x.id)).sort((a, b) => a.fullName.localeCompare(b.fullName, "ru"));
   const suggestedExecutorId = !d.assignments.length && isChair(u) ? (await suggestedExecutor(u.orgId))?.id ?? null : null;
   const base = `/cases/${caseId}${sp.cycle ? `?cycle=${sp.cycle}` : ""}`;
   // FLOW-13: приглашение, доставка и открытие ссылки — отдельные от голоса события.
@@ -168,7 +173,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                     ["Письмо РКА", kase.rkaNumber ? `№ ${kase.rkaNumber}${kase.rkaDate ? ` от ${fmtDate(kase.rkaDate)}` : ""}` : null],
                     ["Поступило на почту комиссии", fmtDate(kase.receivedAt, true)],
                     ["Язык обращения", kase.lang ? `${LANG_LABEL[kase.lang as "ru" | "kk"]}${kase.langConfirmed ? "" : " (определён автоматически)"}` : <Badge key="l" tone="warn">Требует выбора</Badge>],
-                    ["Исполнитель", kase.executorId ? name(kase.executorId) : null],
+                    [activeAssignment && ((activeAssignment.coExecutorIds as string[] | null) ?? []).length ? "Исполнители" : "Исполнитель", activeAssignment ? teamNames(activeAssignment) : kase.executorId ? name(kase.executorId) : null],
                     ["Председатель", name(kase.chairId)],
                   ]}
                 />
@@ -263,7 +268,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
             {[...cycleAssignments].reverse().map((a) => (
               <Section
                 key={a.id}
-                title={`${a.kind === "finalization" ? "Поручение на финализацию" : "Поручение"}: ${name(a.executorId)}`}
+                title={`${a.kind === "finalization" ? "Поручение на финализацию" : "Поручение"}: ${teamNames(a)}`}
                 aside={<Badge tone={a.state === "text_on_approval" ? "seal" : a.state === "access_error" ? "bad" : ["sent", "done", "draft_submitted"].includes(a.state) ? "ok" : "petrol"}>{ASSIGNMENT_STATE_LABEL[a.state as AssignmentState]}</Badge>}
               >
                 <KV
@@ -281,7 +286,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                   <div className="mt-5">
                     <AssignmentReview
                       caseId={kase.id}
-                      assignment={{ id: a.id, version: a.version, subject: a.letterSubject ?? "", text: a.letterText ?? "", hash: a.letterHash ?? "", to: d.users.find((x) => x.id === a.executorId)?.email ?? "", lang: a.lang, deadline: a.extendedUntil ?? a.deadline ?? "", link: a.workspaceLink ?? "", materials: ((a.materialVersionIds as string[]) ?? []).length }}
+                      assignment={{ id: a.id, version: a.version, subject: a.letterSubject ?? "", text: a.letterText ?? "", hash: a.letterHash ?? "", to: [a.executorId, ...((a.coExecutorIds as string[] | null) ?? [])].map((id) => d.users.find((x) => x.id === id)?.email).filter(Boolean).join(", "), lang: a.lang, deadline: a.extendedUntil ?? a.deadline ?? "", link: a.workspaceLink ?? "", materials: ((a.materialVersionIds as string[]) ?? []).length }}
                     />
                   </div>
                 ) : (

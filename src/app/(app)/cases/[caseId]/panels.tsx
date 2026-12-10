@@ -75,7 +75,10 @@ export function AssignForm({ caseId, lang, blocked, members, suggestedId }: { ca
   const [deadline, setDeadline] = useState(addDays(7));
   const [task, setTask] = useState("изучить материалы обращения и подготовить проект заключения Комиссии");
   const [l, setL] = useState<"ru" | "kk" | "">(lang ?? "");
+  const [collective, setCollective] = useState(false);
+  const [co, setCo] = useState<string[]>([]);
   const sel = members.find((m) => m.id === executorId);
+  const coIds = collective ? co.filter((x) => x !== executorId) : [];
   return (
     <Section title="Назначить исполнителя">
       {blocked && <Notice tone="bad" title="Назначение заблокировано: поступление не завершено">Сначала дождитесь загрузки всех вложений или исключите недоступные с основанием.</Notice>}
@@ -83,7 +86,7 @@ export function AssignForm({ caseId, lang, blocked, members, suggestedId }: { ca
         После назначения исполнитель сразу получит доступ только к рабочей области этого дела, а платформа подготовит черновик поручения. Письмо уйдёт лишь после того, как вы утвердите его текст.
       </p>
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Исполнитель из состава комиссии" hint={suggestedId && executorId === suggestedId ? "Следующий по очереди автоматического распределения" : undefined} error={sel && !sel.ready ? "В профиле не подтверждено обращение по имени и отчеству" : null}>
+        <Field label={collective ? "Ответственный исполнитель" : "Исполнитель из состава комиссии"} hint={suggestedId && executorId === suggestedId ? "Следующий по очереди автоматического распределения" : undefined} error={sel && !sel.ready ? "В профиле не подтверждено обращение по имени и отчеству" : null}>
           <Select value={executorId} onChange={(e) => setExecutor(e.target.value)} disabled={blocked}>
             <option value="">Выберите участника</option>
             {members.map((m) => (
@@ -109,11 +112,35 @@ export function AssignForm({ caseId, lang, blocked, members, suggestedId }: { ca
             <Textarea rows={2} value={task} onChange={(e) => setTask(e.target.value)} disabled={blocked} />
           </Field>
         </div>
+        <div className="sm:col-span-2">
+          <label className="flex items-start gap-2.5 text-[14px] text-ink">
+            <input type="checkbox" className="mt-1 size-4 accent-[var(--color-petrol)]" checked={collective} onChange={(e) => setCollective(e.target.checked)} disabled={blocked} />
+            <span>
+              Поручить нескольким членам комиссии
+              <span className="block text-[12.5px] text-ink-3">Одно письмо уйдёт всем исполнителям сразу, доступ к делу получит каждый, проект может прислать любой из них.</span>
+            </span>
+          </label>
+          {collective && (
+            <fieldset className="mt-3 rounded-md border border-line p-3">
+              <legend className="px-1 text-[13px] font-medium text-ink-2">Соисполнители{coIds.length ? ` — выбрано ${coIds.length}` : ""}</legend>
+              <div className="grid max-h-72 gap-x-4 gap-y-1.5 overflow-y-auto sm:grid-cols-2">
+                {members
+                  .filter((m) => m.id !== executorId)
+                  .map((m) => (
+                    <label key={m.id} className="flex items-center gap-2 text-[13.5px] text-ink">
+                      <input type="checkbox" checked={co.includes(m.id)} onChange={(e) => setCo(e.target.checked ? [...co, m.id] : co.filter((x) => x !== m.id))} disabled={blocked || (!co.includes(m.id) && coIds.length >= 9)} />
+                      {m.name}
+                    </label>
+                  ))}
+              </div>
+            </fieldset>
+          )}
+        </div>
       </div>
       <Err error={error} />
       <div className="mt-4">
-        <Button disabled={blocked || pending || !executorId || !l || !deadline} onClick={() => run(() => assignExecutorAction({ caseId, executorId, deadline, task, lang: l || null, idempotencyKey: key }))}>
-          {pending ? "Назначаем и проверяем доступ…" : "Назначить и подготовить поручение"}
+        <Button disabled={blocked || pending || !executorId || !l || !deadline || (collective && !coIds.length)} onClick={() => run(() => assignExecutorAction({ caseId, executorId, coExecutorIds: coIds, deadline, task, lang: l || null, idempotencyKey: key }))}>
+          {pending ? "Назначаем и проверяем доступ…" : coIds.length ? `Назначить ${coIds.length + 1} исполнителей и подготовить поручение` : "Назначить и подготовить поручение"}
         </Button>
       </div>
     </Section>

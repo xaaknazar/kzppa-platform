@@ -50,7 +50,7 @@ export function computeRoute(d: Detail, cycleId?: string | null): RouteStep[] {
     title: "Исполнитель назначен, рабочий доступ выдан",
     status: asg ? (asg.state === "access_error" ? "blocked" : accessOk ? "done" : "current") : d.completeness.complete ? "current" : "pending",
     at: asg?.assignedAt,
-    note: asg ? d.users.find((u) => u.id === asg.executorId)?.fullName : null,
+    note: asg ? [asg.executorId, ...((asg.coExecutorIds as string[] | null) ?? [])].map((id) => d.users.find((u) => u.id === id)?.fullName).filter(Boolean).join(", ") : null,
     blocker: asg?.state === "access_error" ? "Проверка прав не пройдена" : null,
   });
 

@@ -28,6 +28,8 @@ export interface Tpl4Input {
   applicant: string;
   /** Исполнитель — для подписи, если в проекте её нет. */
   executorFullName?: string | null;
+  /** Коллективное поручение: все исполнители (первым — ответственный) — для подписей, если в проекте их нет. */
+  executorFullNames?: string[];
   supplementary?: boolean;
   /** PNG QR-кода; без него абзац QR не добавляется (PDF ставит QR сам). */
   qrPng?: Uint8Array | null;
@@ -318,20 +320,36 @@ export async function buildConclusionTpl4Docx(input: Tpl4Input): Promise<Tpl4Res
   while (end >= bodyStart && !nonEmpty(end)) end--;
   let signIdx = -1;
   for (let i = end; i >= Math.max(bodyStart, end - 6); i--) if (segs[i].kind === "p" && SIGN_RE.test(segs[i].text.trim())) { signIdx = i; break; }
-  let signLabel = kk ? "Комиссия мүшесі" : "Член Комиссии";
-  let signName = "";
-  if (signIdx >= 0) {
-    const t = segs[signIdx].text.trim();
+  const defLabel = kk ? "Комиссия мүшесі" : "Член Комиссии";
+  // Подписи: одна или несколько подряд (коллективное поручение — подписывает каждый исполнитель).
+  const signs: { label: string; name: string }[] = [];
+  let signStart = signIdx;
+  const parseSign = (i: number) => {
+    const t = segs[i].text.trim();
     const parts = t.split(/\t+|\s{3,}/).map((x) => x.trim()).filter(Boolean);
-    if (parts.length >= 2) {
-      signLabel = parts[0];
-      signName = parts[parts.length - 1];
-    } else signName = t.replace(SIGN_RE, "").trim();
-    // Строки подписи после «Член Комиссии» (ФИО отдельной строкой)
-    if (!signName && nonEmpty(signIdx + 1)) signName = segs[signIdx + 1].text.trim();
+    if (parts.length >= 2) return { label: parts[0], name: parts[parts.length - 1] };
+    const name = t.replace(SIGN_RE, "").trim();
+    return { label: name ? t.slice(0, t.length - name.length).trim() || defLabel : t, name: name || (nonEmpty(i + 1) && i + 1 <= end && !SIGN_RE.test(segs[i + 1].text.trim()) ? segs[i + 1].text.trim() : "") };
+  };
+  if (signIdx >= 0) {
+    signs.unshift(parseSign(signIdx));
+    for (let i = signIdx - 1; i >= bodyStart; i--) {
+      if (!nonEmpty(i)) continue;
+      if (segs[i].kind === "p" && SIGN_RE.test(segs[i].text.trim())) {
+        signs.unshift(parseSign(i));
+        signStart = i;
+      } else if (segs[i].kind === "p" && /^(Члены\s+Комиссии|Комиссия\s+мүшелері|Исполнители|Орындаушылар):?$/i.test(segs[i].text.trim())) {
+        signStart = i;
+      } else break;
+    }
   }
-  const bodyEnd = signIdx >= 0 ? signIdx - 1 : end;
-  if (!signName && input.executorFullName) signName = shortName(input.executorFullName, input.lang);
+  const bodyEnd = signIdx >= 0 ? signStart - 1 : end;
+  if (!signs.length) {
+    const names = input.executorFullNames?.length ? input.executorFullNames : input.executorFullName ? [input.executorFullName] : [];
+    for (const n of names) signs.push({ label: defLabel, name: shortName(n, input.lang) });
+  }
+  if (!signs.length) signs.push({ label: defLabel, name: "" });
+  const signName = signs.map((x) => x.name).join("");
 
   const out: string[] = [];
   const add = (o: POpt) => out.push(P(o));
@@ -387,7 +405,10 @@ export async function buildConclusionTpl4Docx(input: Tpl4Input): Promise<Tpl4Res
   // Последний абзац текста держится вместе с подписью.
   for (let j = Math.max(0, out.length - 1); j < out.length; j++) if (!out[j].includes("<w:keepNext/>")) out[j] = out[j].replace("<w:pPr>", "<w:pPr><w:keepNext/>");
   add({ keep: true });
-  add({ keep: true, ind: '<w:ind w:firstLine="708"/>', tabs: RIGHT_TAB, runs: [{ t: `${signLabel}\t${signName}` }] });
+  signs.forEach((g, k) => {
+    if (k > 0) add({ keep: true });
+    add({ keep: true, ind: '<w:ind w:firstLine="708"/>', tabs: RIGHT_TAB, runs: [{ t: `${g.label}\t${g.name}` }] });
+  });
   if (signIdx < 0) issues.push(signName ? "Подпись в проекте не найдена — поставлен исполнитель дела" : "В проекте не найдена подпись исполнителя («Член Комиссии …»)");
   if (input.qrPng) {
     out.push(

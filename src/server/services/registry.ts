@@ -121,7 +121,7 @@ export async function buildRegistry(orgId: string, opts: { caseIds?: string[]; a
       D: c.collegium ?? ((c.collegiumCandidates as string[])?.length ? `Требует проверки: ${(c.collegiumCandidates as string[]).join("; ")}` : "Требует проверки"),
       E: c.applicant,
       F: c.summary,
-      G: initial ? name.get(initial.executorId) ?? null : null,
+      G: initial ? [initial.executorId, ...((initial.coExecutorIds as string[] | null) ?? [])].map((x) => name.get(x)).filter(Boolean).join(", ") || null : null,
       H: d(initial?.assignedAt),
       I: d(initial?.deadline),
       J: d(initial?.extendedUntil),

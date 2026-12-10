@@ -21,6 +21,7 @@ const T = {
     no: "Обращение №",
     head: (a: string) => `Заключение Комиссии по обращению адвоката ${a}`,
     exec: "Исполнитель",
+    execMany: "Исполнители",
     voter: "Голосует",
     draft: "Открыть проект заключения",
     mats: "Материалы обращения",
@@ -36,6 +37,7 @@ const T = {
     no: "Өтініш №",
     head: (a: string) => `Адвокат ${a} өтініші бойынша Комиссия қорытындысы`,
     exec: "Орындаушы",
+    execMany: "Орындаушылар",
     voter: "Дауыс беруші",
     draft: "Қорытынды жобасын ашу",
     mats: "Өтініш материалдары",
@@ -79,7 +81,7 @@ export default async function TokenVotePage({ params }: { params: Promise<{ toke
                 {v.cycle.number > 1 ? ` · ${t.round(v.cycle.number)}` : ""}
               </p>
               <h1 className="mt-1 text-[19px] font-semibold leading-snug text-ink">{t.head(v.kase.applicant.replace(/\.+$/, ""))}</h1>
-              {v.executorName && <p className="mt-1 text-[14px] text-ink-2">{t.exec} — {v.executorName}</p>}
+              {v.executorName && <p className="mt-1 text-[14px] text-ink-2">{v.executorCount > 1 ? t.execMany : t.exec} — {v.executorName}</p>}
               <p className="mt-4 text-[14.5px] text-ink-2">
                 {t.voter}: <b className="text-ink">{v.user.fullName}</b>
               </p>

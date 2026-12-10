@@ -10,7 +10,7 @@ const EXAMPLE = "ФИО\tЭлектронная почта\tКоллегия\tР
 
 export function ImportForm() {
   const [text, setText] = useState("");
-  const [confirmed, setConfirmed] = useState(false);
+  const [confirmed, setConfirmed] = useState(true);
   const [pending, start] = useTransition();
   const [result, setResult] = useState<{ email: string; ok: boolean; error?: string; created?: boolean }[] | null>(null);
   const [error, setError] = useState<string | null>(null);

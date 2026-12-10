@@ -57,6 +57,13 @@
       "when": 1794400000003,
       "tag": "0007_bootstrap_chair",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1794400000004,
+      "tag": "0008_verify_all_and_ushakova",
+      "breakpoints": true
     }
   ]
 }

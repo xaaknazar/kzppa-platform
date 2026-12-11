@@ -7,6 +7,8 @@ const nextConfig: NextConfig = {
   },
   serverExternalPackages: ["pdfjs-dist", "postgres"],
   poweredByHeader: false,
+  // Новое обращение во вкладке «Поручения» принимает файлы в серверное действие (до 4 МБ; лимит Vercel — 4,5 МБ).
+  experimental: { serverActions: { bodySizeLimit: "4.5mb" } },
   async headers() {
     return [
       {

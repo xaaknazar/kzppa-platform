@@ -27,6 +27,18 @@ export async function navCounts(u: SessionUser) {
     const [a] = await db.select({ n: count() }).from(schema.assignments).where(and(eq(schema.assignments.organizationId, u.orgId), eq(schema.assignments.state, "text_on_approval")));
     const [o] = await db.select({ n: count() }).from(schema.outgoings).where(and(eq(schema.outgoings.organizationId, u.orgId), eq(schema.outgoings.state, "draft"), eq(schema.outgoings.kind, "rka_package")));
     out.approvals = a.n + o.n;
+    // Вкладка «Поручения»: действующие дела, по которым поручение ещё не дано.
+    const [b] = await db
+      .select({ n: count() })
+      .from(schema.cases)
+      .where(
+        and(
+          eq(schema.cases.organizationId, u.orgId),
+          sql`${schema.cases.state} not in ('sent','closed','cancelled')`,
+          sql`not exists (select 1 from assignments a where a.case_id = ${schema.cases.id} and a.state <> 'access_error')`,
+        ),
+      );
+    out.board = b.n;
   }
   const myVotes = await openVotesFor(u);
   out.votes = myVotes.filter((v) => !v.voted).length;

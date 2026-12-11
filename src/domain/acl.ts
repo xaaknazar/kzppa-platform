@@ -33,7 +33,9 @@ export type Action =
   | "intake.exclude_item"
   | "audit.read"
   | "admin.settings"
-  | "admin.members";
+  | "admin.members"
+  | "archive.read_full" // архив прежних голосований: подробности — только председатель
+  | "archive.read_own"; // член Комиссии видит лишь факт своего участия
 
 const has = (p: Principal, r: OrgRole) => p.orgRoles.includes(r);
 const hasCase = (p: Principal, caseId: string, role: CaseRole, cycleId?: string) =>
@@ -84,6 +86,10 @@ export function can(
     case "admin.settings":
     case "admin.members":
       return chair || has(p, "tech_admin");
+    case "archive.read_full":
+      return chair;
+    case "archive.read_own":
+      return chair || secretary || has(p, "member");
   }
 }
 

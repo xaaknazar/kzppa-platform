@@ -34,6 +34,7 @@ export function AppShell({ user, counts, children }: { user: SessionUser; counts
     { href: "/registry", label: "Реестр обращений", show: staff },
     { href: "/my", label: "Мои поручения", show: (u) => u.principal.caseRoles.some((c) => c.role === "executor"), count: counts.my },
     { href: "/votes", label: "Голосования", show: (u) => u.orgRoles.includes("member") || staff(u), count: counts.votes },
+    { href: "/archive", label: "Архив", show: (u) => can(u.principal, "archive.read_own") },
     { href: "/approvals", label: "На утверждение", show: (u) => u.orgRoles.includes("chair"), count: counts.approvals },
     { href: "/outgoing", label: "Исходящие", show: staff },
     { href: "/reports", label: "Отчёты", show: staff },

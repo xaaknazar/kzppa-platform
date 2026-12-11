@@ -645,3 +645,99 @@ export const sessions = pgTable("sessions", {
   createdAt: created(),
   expiresAt: ts("expires_at").notNull(),
 });
+
+/* Архив голосований, проведённых до платформы (миграция 0010_archive). */
+export const archiveCases = pgTable(
+  "archive_cases",
+  {
+    id: id(),
+    organizationId: orgId(),
+    year: integer("year").notNull(),
+    number: integer("number").notNull(),
+    applicant: text("applicant").notNull(),
+    collegium: text("collegium"),
+    rkaNumber: text("rka_number"),
+    rkaDate: date("rka_date"),
+    receivedAt: ts("received_at"),
+    summary: text("summary"),
+    executorName: text("executor_name"),
+    executorId: uuid("executor_id").references(() => users.id),
+    decision: text("decision"),
+    conclusionNumber: text("conclusion_number"),
+    conclusionDate: date("conclusion_date"),
+    measures: text("measures"),
+    notes: text("notes"),
+    source: text("source").notNull(),
+    raw: jsonb("raw").notNull().default({}),
+    importedAt: ts("imported_at").notNull().defaultNow(),
+    importedBy: text("imported_by"),
+  },
+  (t) => [uniqueIndex("archive_cases_org_year_number").on(t.organizationId, t.year, t.number)],
+);
+
+export const archiveRounds = pgTable(
+  "archive_rounds",
+  {
+    id: id(),
+    organizationId: orgId(),
+    archiveCaseId: uuid("archive_case_id").notNull().references(() => archiveCases.id),
+    roundNo: integer("round_no").notNull(),
+    roundCode: text("round_code"),
+    startedAt: ts("started_at"),
+    endsAt: ts("ends_at"),
+    closedAt: ts("closed_at"),
+    tally: jsonb("tally").notNull().default({}),
+    decision: text("decision"),
+    notes: text("notes"),
+  },
+  (t) => [uniqueIndex("archive_rounds_case_no").on(t.archiveCaseId, t.roundNo)],
+);
+
+export const archiveVotes = pgTable(
+  "archive_votes",
+  {
+    id: id(),
+    organizationId: orgId(),
+    roundId: uuid("round_id").notNull().references(() => archiveRounds.id),
+    memberId: uuid("member_id").references(() => users.id),
+    memberName: text("member_name").notNull(),
+    choice: text("choice").notNull(), // for | against | abstain | none (приглашён, голос не подал)
+    castAt: ts("cast_at"),
+    comment: text("comment"),
+  },
+  (t) => [uniqueIndex("archive_votes_round_member").on(t.roundId, t.memberName), index("archive_votes_member").on(t.memberId)],
+);
+
+export const archiveEvents = pgTable(
+  "archive_events",
+  {
+    id: id(),
+    organizationId: orgId(),
+    archiveCaseId: uuid("archive_case_id").notNull().references(() => archiveCases.id),
+    at: ts("at"),
+    kind: text("kind").notNull(),
+    title: text("title").notNull(),
+    detail: text("detail"),
+    actorLabel: text("actor_label"),
+    seq: integer("seq").notNull().default(0),
+  },
+  (t) => [index("archive_events_case").on(t.archiveCaseId, t.at)],
+);
+
+export const archiveFiles = pgTable(
+  "archive_files",
+  {
+    id: id(),
+    organizationId: orgId(),
+    archiveCaseId: uuid("archive_case_id").notNull().references(() => archiveCases.id),
+    roundId: uuid("round_id").references(() => archiveRounds.id),
+    kind: text("kind").notNull(), // conclusion | protocol | material | letter | other
+    title: text("title").notNull(),
+    filename: text("filename").notNull(),
+    blobId: uuid("blob_id").notNull().references(() => blobs.id),
+    sha256: text("sha256").notNull(),
+    size: bigint("size", { mode: "number" }).notNull(),
+    mimeType: text("mime_type"),
+  },
+  (t) => [uniqueIndex("archive_files_case_sha").on(t.archiveCaseId, t.sha256)],
+);

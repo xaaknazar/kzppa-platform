@@ -1,0 +1,47 @@
+{
+  "year": 2026,
+  "source": "Реестр обращений Комиссии РКА — 2026 (Google Таблица) и письма Комиссии",
+  "cases": [
+    {
+      "number": 1,
+      "applicant": "Фамилия Имя Отчество",
+      "collegium": "Коллегия адвокатов города …",
+      "rkaNumber": "01-01/000",
+      "rkaDate": "2026-09-01",
+      "receivedAt": "2026-09-02 10:00",
+      "summary": "Кратко о существе обращения.",
+      "executor": "Фамилия Имя Отчество",
+      "executorEmail": "executor@example.kz",
+      "decision": "Заключение утверждено",
+      "conclusionNumber": "001",
+      "conclusionDate": "2026-09-20",
+      "measures": null,
+      "notes": null,
+      "rounds": [
+        {
+          "no": 1,
+          "code": "2026-001-R1",
+          "startedAt": "2026-09-18 16:00",
+          "endsAt": "2026-09-19 16:00",
+          "closedAt": "2026-09-19 16:00",
+          "decision": "Принято",
+          "votes": [
+            { "member": "Иванов Иван Иванович", "email": "member1@example.kz", "choice": "За", "castAt": "2026-09-18 17:05" },
+            { "member": "Петрова А. Б.", "choice": "Против", "comment": "Особое мнение приложено" },
+            { "member": "Сидоров Сидор Сидорович", "choice": "" }
+          ]
+        }
+      ],
+      "events": [
+        { "at": "2026-09-02 10:00", "kind": "received", "title": "Обращение поступило из РКА" },
+        { "at": "2026-09-03 12:00", "kind": "assigned", "title": "Назначен исполнитель", "actor": "Председатель" },
+        { "at": "2026-09-18 16:00", "kind": "vote_started", "title": "Начато голосование" },
+        { "at": "2026-09-20 11:00", "kind": "sent", "title": "Заключение направлено в РКА" }
+      ],
+      "files": [
+        { "path": "001/conclusion.pdf", "kind": "conclusion", "title": "Заключение №001" },
+        { "path": "001/protocol.pdf", "kind": "protocol", "title": "Протокол голосования", "round": 1 }
+      ]
+    }
+  ]
+}

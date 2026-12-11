@@ -19,7 +19,7 @@ import type { SessionUser } from "../auth";
 export type CaseRow = typeof schema.cases.$inferSelect;
 
 /** Следующий номер дела в году организации — атомарно под advisory-lock. */
-async function nextCaseNumber(tx: Tx, orgId: string, year: number) {
+export async function nextCaseNumber(tx: Tx, orgId: string, year: number) {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`case-number:${orgId}:${year}`}))`);
   const [r] = await tx
     .select({ m: max(schema.cases.number) })

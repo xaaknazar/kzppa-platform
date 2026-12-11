@@ -30,6 +30,7 @@ export function AppShell({ user, counts, children }: { user: SessionUser; counts
   const staff = (u: SessionUser) => u.orgRoles.includes("chair") || u.orgRoles.includes("secretary");
   const items: NavItem[] = [
     { href: "/", label: "Главная", show: () => true },
+    { href: "/assignments", label: "Поручения", show: staff, count: counts.board },
     { href: "/inbox", label: "Разбор почты", show: staff, count: counts.inbox },
     { href: "/registry", label: "Реестр обращений", show: staff },
     { href: "/my", label: "Мои поручения", show: (u) => u.principal.caseRoles.some((c) => c.role === "executor"), count: counts.my },

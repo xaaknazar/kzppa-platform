@@ -71,6 +71,13 @@
       "when": 1794400000005,
       "tag": "0009_co_executors",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1794400000006,
+      "tag": "0010_archive",
+      "breakpoints": true
     }
   ]
 }

@@ -17,6 +17,7 @@ const SECTIONS = [
   { href: "/admin/connections", label: "Подключения" },
   { href: "/admin/templates", label: "Шаблоны" },
   { href: "/admin/outbox", label: "Фоновые операции" },
+  { href: "/admin/archive", label: "Перенос архива" },
 ];
 
 export function AdminNav() {

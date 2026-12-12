@@ -98,3 +98,15 @@ export async function sendTestMailAction(): Promise<AdminResult<{ to: string }>>
     return { ok: false, error: `Отправка не удалась: ${(e as Error).message}` };
   }
 }
+
+/** Перенос архива старых голосований: проверка (apply=false) или запись. */
+export async function archiveImportAction(json: string, apply: boolean) {
+  const u = await requireUser();
+  const { importArchiveFromAdmin } = await import("@/server/services/archive");
+  const r = await importArchiveFromAdmin(u, json, apply);
+  if (apply && r.ok) {
+    revalidatePath("/archive");
+    revalidatePath("/admin/archive");
+  }
+  return r;
+}

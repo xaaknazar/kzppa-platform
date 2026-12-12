@@ -5,6 +5,7 @@ import { can } from "@/domain/acl";
 import {
   archiveTally,
   matchMember,
+  parseArchiveFile,
   type ArchiveChoice,
   type ArchiveFileFormat,
   type ArchiveTally,
@@ -331,4 +332,37 @@ export async function importArchive(opts: {
     });
   }
   return report;
+}
+
+/* ───────────── Перенос из интерфейса администрирования ───────────── */
+
+/** Сколько уже лежит в архиве организации — снимок «до загрузки» для отчёта. */
+export async function archiveCounts(orgId: string) {
+  const [cases, rounds, votes] = await Promise.all([
+    db.select({ id: schema.archiveCases.id }).from(schema.archiveCases).where(eq(schema.archiveCases.organizationId, orgId)),
+    db.select({ id: schema.archiveRounds.id }).from(schema.archiveRounds).where(eq(schema.archiveRounds.organizationId, orgId)),
+    db.select({ id: schema.archiveVotes.id }).from(schema.archiveVotes).where(eq(schema.archiveVotes.organizationId, orgId)),
+  ]);
+  return { cases: cases.length, rounds: rounds.length, votes: votes.length };
+}
+
+/**
+ * Проверка или загрузка файла переноса председателем или техническим администратором.
+ * Файлы (заключения PDF) через интерфейс не передаются: только обращения, туры, голоса и события.
+ */
+export async function importArchiveFromAdmin(u: SessionUser, json: string, apply: boolean) {
+  if (!can(u.principal, "admin.members")) return { ok: false as const, error: "Недостаточно полномочий для переноса архива" };
+  let input: unknown;
+  try {
+    input = JSON.parse(json);
+  } catch {
+    return { ok: false as const, error: "Файл не читается как JSON" };
+  }
+  const parsed = parseArchiveFile(input);
+  if (!parsed.ok || !parsed.data) return { ok: false as const, error: parsed.errors.join("; ") || "Файл переноса не прошёл проверку" };
+  const before = await archiveCounts(u.orgId);
+  const data = { ...parsed.data, cases: parsed.data.cases.map((c) => ({ ...c, files: [] })) };
+  const report = await importArchive({ orgId: u.orgId, data, apply, importedBy: u.fullName, readFile: async () => null });
+  const after = apply ? await archiveCounts(u.orgId) : before;
+  return { ok: true as const, data: { report, warnings: parsed.warnings, before, after } };
 }

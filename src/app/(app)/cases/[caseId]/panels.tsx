@@ -16,6 +16,7 @@ import {
   preparePdfAction,
   prepareRkaPackageAction,
   cancelAssignmentAction,
+  returnToInboxAction,
   changeExecutorsAction,
   rejectPackageAction,
   resolveUnknownSendAction,
@@ -28,6 +29,7 @@ import {
 } from "@/app/actions";
 import { resumeSigningAction, signingStatusAction, startSigexAuthAction, startSigningAction } from "./sign-actions";
 import { Badge, Button, Field, Hash, Input, Notice, Section, Select, Textarea } from "@/components/ui";
+import { ExecutorPicker, type PickerMember } from "@/components/executor-picker";
 
 /* Общий помощник: выполнить действие, показать ошибку, обновить данные. */
 function useAction() {
@@ -68,64 +70,7 @@ function addDays(n: number) {
 
 /* ───────── Назначение исполнителя (ACL-03, FLOW-01) ───────── */
 
-type Member = { id: string; name: string; ready: boolean };
-
-/**
- * «Кому поручить»: отметить одного или нескольких членов комиссии. При нескольких —
- * выбрать ответственного (он первым в письме и подписывает проект первым).
- */
-function ExecutorPicker(p: { members: Member[]; selected: string[]; lead: string; onChange: (selected: string[], lead: string) => void; disabled?: boolean; suggestedId?: string | null }) {
-  const [q, setQ] = useState("");
-  const shown = p.members.filter((m) => !q.trim() || m.name.toLowerCase().includes(q.trim().toLowerCase()));
-  const toggle = (id: string, on: boolean) => {
-    const next = on ? [...p.selected, id] : p.selected.filter((x) => x !== id);
-    const lead = next.includes(p.lead) ? p.lead : next[0] ?? "";
-    p.onChange(next, lead);
-  };
-  const suggested = p.suggestedId ? p.members.find((m) => m.id === p.suggestedId) : undefined;
-  return (
-    <div>
-      <div className="flex flex-wrap items-center gap-3">
-        <Input className="max-w-xs" placeholder="Поиск по фамилии" value={q} onChange={(e) => setQ(e.target.value)} disabled={p.disabled} />
-        {suggested && !p.selected.includes(suggested.id) && (
-          <button type="button" className="text-[13px] text-petrol underline" disabled={p.disabled} onClick={() => toggle(suggested.id, true)}>
-            Следующий по очереди: {suggested.name} — добавить
-          </button>
-        )}
-      </div>
-      <div className="mt-3 grid max-h-80 gap-x-4 gap-y-1 overflow-y-auto rounded-md border border-line p-3 sm:grid-cols-2">
-        {[...shown.filter((m) => p.selected.includes(m.id)), ...shown.filter((m) => !p.selected.includes(m.id))].map((m) => {
-          const on = p.selected.includes(m.id);
-          return (
-            <div key={m.id} className={`rounded px-1.5 py-1 ${on ? "bg-petrol-50" : ""}`}>
-              <label className="flex items-start gap-2 text-[13.5px] text-ink">
-                <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-[var(--color-petrol)]" checked={on} disabled={p.disabled || (!on && p.selected.length >= 10)} onChange={(e) => toggle(m.id, e.target.checked)} />
-                <span>
-                  {m.name}
-                  {!m.ready && <span className="ml-1 text-[11.5px] text-warn">нет обращения по имени</span>}
-                </span>
-              </label>
-              {on && p.selected.length > 1 && (
-                <label className="ml-6 mt-0.5 flex items-center gap-1.5 text-[12px] text-ink-3">
-                  <input type="radio" name="lead" checked={p.lead === m.id} onChange={() => p.onChange(p.selected, m.id)} disabled={p.disabled} />
-                  {p.lead === m.id ? <span className="font-medium text-petrol">ответственный</span> : "сделать ответственным"}
-                </label>
-              )}
-            </div>
-          );
-        })}
-        {!shown.length && <p className="text-[13px] text-ink-3">Никого не нашли</p>}
-      </div>
-      <p className="mt-2 text-[12.5px] text-ink-3">
-        {p.selected.length === 0
-          ? "Отметьте одного члена комиссии или нескольких — для коллективного поручения."
-          : p.selected.length === 1
-            ? `Исполнитель: ${p.members.find((m) => m.id === p.selected[0])?.name}.`
-            : `Коллективное поручение: ${p.selected.length} исполнителей, ответственный — ${p.members.find((m) => m.id === p.lead)?.name}. Одно письмо уйдёт всем, проект может прислать любой.`}
-      </p>
-    </div>
-  );
-}
+type Member = PickerMember;
 
 export function AssignForm({ caseId, lang, blocked, members, suggestedId }: { caseId: string; lang: "ru" | "kk" | null; blocked: boolean; members: Member[]; suggestedId?: string | null }) {
   const { pending, error, run } = useAction();
@@ -299,32 +244,40 @@ export function ResubmitButton({ caseId, assignmentId }: { caseId: string; assig
 
 /* ───────── Поля D, F и язык (CASE-07) ───────── */
 
-export function CaseFieldsEditor(p: { caseId: string; version: number; collegium: string | null; collegiumCandidates: string[]; collegiumSource: string | null; summary: string | null; summarySource: string | null; summaryMachine: boolean; lang: "ru" | "kk" | null }) {
+export function CaseFieldsEditor(p: { caseId: string; version: number; collegium: string | null; collegiumCandidates: string[]; collegiumSource: string | null; summary: string | null; summarySource: string | null; summaryMachine: boolean; lang: "ru" | "kk" | null; applicant: string; rkaNumber: string | null; rkaDate: string | null }) {
   const { pending, error, run } = useAction();
   const [open, setOpen] = useState(false);
+  const [applicant, setApplicant] = useState(p.applicant);
+  const [rkaNumber, setRkaNumber] = useState(p.rkaNumber ?? "");
+  const [rkaDate, setRkaDate] = useState(p.rkaDate ?? "");
   const [collegium, setCollegium] = useState(p.collegium ?? "");
   const [summary, setSummary] = useState(p.summary ?? "");
   const [lang, setLang] = useState(p.lang ?? "");
   return (
     <Section
-      title="Коллегия и краткое содержание"
-      aside={!open && <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>Исправить</Button>}
+      title="Сведения для реестра"
+      aside={!open && <Button size="sm" variant="secondary" onClick={() => setOpen(true)}>Изменить</Button>}
     >
       {!open ? (
-        <dl className="space-y-3 text-[14px]">
-          <div>
-            <dt className="text-[12.5px] text-ink-3">D. Регион / коллегия</dt>
+        <dl className="grid gap-3 text-[14px] sm:grid-cols-2">
+          <div><dt className="text-[12.5px] text-ink-3">Заявитель</dt><dd className="text-ink">{p.applicant}</dd></div>
+          <div><dt className="text-[12.5px] text-ink-3">Письмо РКА</dt><dd className="text-ink">{p.rkaNumber ? `№ ${p.rkaNumber}` : "—"}{p.rkaDate ? ` от ${new Date(`${p.rkaDate}T00:00:00+05:00`).toLocaleDateString("ru-RU")}` : ""}</dd></div>
+          <div className="sm:col-span-2">
+            <dt className="text-[12.5px] text-ink-3">Регион / коллегия</dt>
             <dd className="text-ink">{p.collegium ?? <Badge tone="warn">Требует проверки{p.collegiumCandidates.length ? `: ${p.collegiumCandidates.join("; ")}` : ""}</Badge>}</dd>
-            {p.collegiumSource && <dd className="text-[12px] text-ink-4">{p.collegiumSource}</dd>}
           </div>
-          <div>
-            <dt className="text-[12.5px] text-ink-3">F. Краткое содержание {p.summaryMachine && <Badge className="ml-1">машинный проект</Badge>}</dt>
+          <div className="sm:col-span-2">
+            <dt className="text-[12.5px] text-ink-3">Краткое содержание {p.summaryMachine && <Badge className="ml-1">машинный проект</Badge>}</dt>
             <dd className="text-ink">{p.summary ?? "—"}</dd>
-            {p.summarySource && <dd className="text-[12px] text-ink-4">{p.summarySource}</dd>}
           </div>
         </dl>
       ) : (
         <div className="space-y-4">
+          <Field label="Заявитель" hint="Прежнее написание сохранится: письма с ним по-прежнему попадут в это дело"><Input value={applicant} onChange={(e) => setApplicant(e.target.value)} /></Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Номер письма РКА" hint="Например, 04-01/1351"><Input value={rkaNumber} onChange={(e) => setRkaNumber(e.target.value)} /></Field>
+            <Field label="Дата письма РКА"><Input type="date" value={rkaDate} onChange={(e) => setRkaDate(e.target.value)} /></Field>
+          </div>
           <Field label="Регион / коллегия заявителя" hint="Город в подписи письма РКА не является коллегией заявителя">
             <Input value={collegium} onChange={(e) => setCollegium(e.target.value)} />
           </Field>
@@ -348,13 +301,16 @@ export function CaseFieldsEditor(p: { caseId: string; version: number; collegium
           <Err error={error} />
           <div className="flex gap-2">
             <Button
-              disabled={pending}
+              disabled={pending || !applicant.trim()}
               onClick={() =>
                 run(
                   () =>
                     updateCaseFieldsAction({
                       caseId: p.caseId,
                       expectedVersion: p.version,
+                      ...(applicant.trim() !== p.applicant ? { applicant: applicant.trim() } : {}),
+                      ...(rkaNumber !== (p.rkaNumber ?? "") ? { rkaNumber: rkaNumber || null } : {}),
+                      ...(rkaDate !== (p.rkaDate ?? "") ? { rkaDate: rkaDate || null } : {}),
                       ...(collegium !== (p.collegium ?? "") ? { collegium: collegium || null } : {}),
                       ...(summary !== (p.summary ?? "") ? { summary: summary || null } : {}),
                       ...(lang !== (p.lang ?? "") ? { lang: (lang || null) as "ru" | "kk" | null } : {}),
@@ -371,6 +327,39 @@ export function CaseFieldsEditor(p: { caseId: string; version: number; collegium
         </div>
       )}
     </Section>
+  );
+}
+
+/** «Вернуть в разбор почты»: ошибочная регистрация, письмо снова ждёт решения в «Разборе почты». */
+export function ReturnToInboxPanel({ caseId, number }: { caseId: string; number: string }) {
+  const router = useRouter();
+  const { pending, error, run } = useAction();
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  return (
+    <div className="rounded-lg border border-line bg-surface p-4">
+      {!open ? (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="text-[13.5px] text-ink-3">Зарегистрировано по ошибке (не обращение или дополнение к другому делу)?</p>
+          <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>Вернуть в разбор почты</Button>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <p className="text-[14px] font-medium text-ink">Вернуть письмо в «Разбор почты»</p>
+          <p className="text-[13.5px] text-ink-2">
+            Дело № {number} будет снято с регистрации и останется только в истории, номер освободится. Поручение, если оно есть, отменится, доступ исполнителей закроется. Письмо РКА снова появится в «Разборе почты»: его можно зарегистрировать заново или приобщить к другому делу.
+          </p>
+          <Field label="Причина"><Textarea rows={2} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Например: это дополнение к делу № 9" /></Field>
+          <Err error={error} />
+          <div className="flex gap-2">
+            <Button variant="danger" disabled={pending || reason.trim().length < 5} onClick={() => run(() => returnToInboxAction({ caseId, reason }), () => router.push("/inbox"))}>
+              {pending ? "Возвращаем…" : "Вернуть в разбор"}
+            </Button>
+            <Button variant="ghost" onClick={() => setOpen(false)}>Отмена</Button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 

@@ -28,6 +28,37 @@ export async function registerCaseAction(input: { messageId: string; applicant: 
   return done(r, "/inbox", "/registry");
 }
 
+/** Регистрация и, если выбраны исполнители, сразу поручение (письмо всё равно ждёт проверки председателя). */
+export async function registerAndAssignAction(input: { messageId: string; applicant: string; rkaNumber?: string; rkaDate?: string; collegium?: string; summary?: string; lang?: Lang | null; idempotencyKey: string; assign?: { executorId: string; coExecutorIds: string[]; deadline: string } | null }) {
+  const u = await requireUser();
+  const { assign, ...reg } = input;
+  const r = await cases.registerCase(u, reg);
+  if (!r.ok) return done(r, "/inbox");
+  let assignError: string | null = null;
+  if (assign?.executorId && r.data?.caseId) {
+    const a = await asg.assignExecutor(u, {
+      caseId: r.data.caseId,
+      executorId: assign.executorId,
+      coExecutorIds: assign.coExecutorIds,
+      deadline: assign.deadline,
+      task: "изучить материалы обращения и подготовить проект заключения Комиссии",
+      lang: input.lang ?? null,
+      idempotencyKey: `${input.idempotencyKey}:assign`,
+    });
+    if (!a.ok) assignError = a.error;
+  }
+  revalidatePath("/inbox");
+  revalidatePath("/registry");
+  revalidatePath("/assignments");
+  return { ok: true as const, data: { ...r.data, assignError }, replayed: r.replayed };
+}
+
+export async function returnToInboxAction(input: { caseId: string; reason: string }) {
+  const u = await requireUser();
+  const { returnToInbox } = await import("@/server/services/return-to-inbox");
+  return done(await returnToInbox(u, input), "/inbox", "/registry", "/assignments", `/cases/${input.caseId}`);
+}
+
 export async function attachMessageAction(input: { messageId: string; caseId: string; basis: string; idempotencyKey: string }) {
   const u = await requireUser();
   return done(await cases.attachManually(u, input), "/inbox", `/cases/${input.caseId}`);

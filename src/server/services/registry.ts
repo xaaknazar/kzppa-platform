@@ -1,5 +1,5 @@
 import "server-only";
-import { and, ne, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, ne, asc, desc, eq, gt, inArray } from "drizzle-orm";
 import { db, schema } from "@/db/client";
 import { formatBase } from "@/domain/numbering";
 import { OUTCOME_LABEL, type DecisionOutcome } from "@/domain/quorum";
@@ -69,7 +69,7 @@ const d = (x: Date | string | null | undefined) => {
 };
 
 export async function buildRegistry(orgId: string, opts: { caseIds?: string[]; appUrl: string }): Promise<RegistryRow[]> {
-  const where = opts.caseIds ? and(eq(schema.cases.organizationId, orgId), inArray(schema.cases.id, opts.caseIds)) : eq(schema.cases.organizationId, orgId);
+  const where = and(eq(schema.cases.organizationId, orgId), gt(schema.cases.number, 0), opts.caseIds ? inArray(schema.cases.id, opts.caseIds) : undefined);
   const cases = await db.query.cases.findMany({ where, orderBy: [desc(schema.cases.year), desc(schema.cases.number)] });
   if (!cases.length) return [];
   const ids = cases.map((c) => c.id);

@@ -21,14 +21,18 @@ export type CaseRow = typeof schema.cases.$inferSelect;
 /** Следующий номер дела в году организации — атомарно под advisory-lock. */
 export async function nextCaseNumber(tx: Tx, orgId: string, year: number) {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`case-number:${orgId}:${year}`}))`);
-  const [r] = await tx
-    .select({ m: max(schema.cases.number) })
+  const rows = await tx
+    .select({ n: schema.cases.number })
     .from(schema.cases)
     .where(and(eq(schema.cases.organizationId, orgId), eq(schema.cases.year, year)));
   // Нумерация продолжает дела, которые вела Комиссия до платформы (policies.legacyLastCaseNumber: {"2026": 9}).
   const org = await tx.query.organizations.findFirst({ where: eq(schema.organizations.id, orgId) });
   const legacy = Number(((org?.policies ?? {}) as { legacyLastCaseNumber?: Record<string, number> }).legacyLastCaseNumber?.[String(year)] ?? 0) || 0;
-  return Math.max(r?.m ?? 0, legacy) + 1;
+  // Номер дела, возвращённого в разбор почты, освобождается (у такого дела номер отрицательный) — пропусков нет.
+  const used = new Set(rows.map((r) => r.n).filter((n) => n > 0));
+  let n = legacy + 1;
+  while (used.has(n)) n++;
+  return n;
 }
 
 export { collegiumNominative, extractCollegiumCandidates, machineSummary } from "@/domain/extract";
@@ -253,19 +257,30 @@ export async function attachManually(user: SessionUser, input: { messageId: stri
 /** CASE-07 / AT-40: ручные правки D и F не затираются автообработкой. */
 export async function updateCaseFields(
   user: SessionUser,
-  input: { caseId: string; expectedVersion: number; collegium?: string | null; summary?: string | null; lang?: "ru" | "kk" | null; applicantAliases?: string[] },
+  input: { caseId: string; expectedVersion: number; applicant?: string; rkaNumber?: string | null; rkaDate?: string | null; collegium?: string | null; summary?: string | null; lang?: "ru" | "kk" | null; applicantAliases?: string[] },
 ) {
   return runCommand({ name: "case.update_fields", user, permission: { action: "case.attach", caseId: input.caseId } }, async ({ tx, actor }) => {
     const kase = await tx.query.cases.findFirst({ where: eq(schema.cases.id, input.caseId) });
     if (!kase) throw new CommandError("Дело не найдено");
     expectVersion(kase.version, input.expectedVersion);
     const patch: Partial<CaseRow> = { version: kase.version + 1, updatedAt: new Date() };
+    if (input.applicant !== undefined) {
+      if (!input.applicant.trim()) throw new CommandError("Заявитель не может быть пустым");
+      patch.applicant = input.applicant.trim();
+      // Прежнее написание остаётся псевдонимом: письма с ним по-прежнему сопоставятся с делом.
+      patch.applicantAliases = [...new Set([...((kase.applicantAliases as string[] | null) ?? []), kase.applicant])].filter((x) => x && x !== patch.applicant);
+    }
+    if (input.rkaNumber !== undefined) patch.rkaNumber = input.rkaNumber ? normalizeRkaNumber(input.rkaNumber) ?? input.rkaNumber.trim() : null;
+    if (input.rkaDate !== undefined) {
+      if (input.rkaDate && !/^\d{4}-\d{2}-\d{2}$/.test(input.rkaDate)) throw new CommandError("Дата письма РКА — в виде ГГГГ-ММ-ДД");
+      patch.rkaDate = input.rkaDate || null;
+    }
     if (input.collegium !== undefined) Object.assign(patch, { collegium: input.collegium, collegiumManual: true, collegiumSource: `Исправлено вручную (${user.fullName}); исходное извлечение: ${kase.collegiumSource ?? "нет"}` });
     if (input.summary !== undefined) Object.assign(patch, { summary: input.summary, summaryManual: true, summaryMachine: false, summarySource: `Исправлено вручную (${user.fullName}); исходное извлечение: ${kase.summarySource ?? "нет"}` });
     if (input.lang !== undefined) Object.assign(patch, { lang: input.lang, langConfirmed: true });
     if (input.applicantAliases) patch.applicantAliases = input.applicantAliases;
     await tx.update(schema.cases).set(patch).where(eq(schema.cases.id, kase.id));
-    await audit(tx, { orgId: kase.organizationId, actor, action: "case.update_fields", objectType: "case", objectId: kase.id, objectVersion: kase.version + 1, caseId: kase.id, before: { collegium: kase.collegium, summary: kase.summary, lang: kase.lang }, after: patch });
+    await audit(tx, { orgId: kase.organizationId, actor, action: "case.update_fields", objectType: "case", objectId: kase.id, objectVersion: kase.version + 1, caseId: kase.id, before: { applicant: kase.applicant, rkaNumber: kase.rkaNumber, rkaDate: kase.rkaDate, collegium: kase.collegium, summary: kase.summary, lang: kase.lang }, after: patch });
     return { version: kase.version + 1 };
   });
 }

@@ -3,7 +3,8 @@
 import { useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import clsx from "clsx";
-import { attachMessageAction, excludeAttachmentAction, registerCaseAction } from "@/app/actions";
+import { attachMessageAction, excludeAttachmentAction, registerAndAssignAction } from "@/app/actions";
+import { ExecutorPicker, type PickerMember } from "@/components/executor-picker";
 import { LANG_LABEL } from "@/domain/language";
 import type { Lang } from "@/domain/types";
 import { Badge, Button, Field, Input, Notice, Select, Textarea } from "@/components/ui";
@@ -185,9 +186,13 @@ export function RegisterCaseForm({
   manifestIncomplete,
   defaults,
   collegiumCandidates,
+  members,
+  suggestedId,
 }: {
   messageId: string;
   manifestIncomplete: boolean;
+  members: PickerMember[];
+  suggestedId: string | null;
   defaults: { applicant: string; applicantOptions: string[]; rkaNumber: string; rkaDate: string; summary: string; lang: Lang | null; langMixed: boolean };
   collegiumCandidates: string[];
 }) {
@@ -201,6 +206,9 @@ export function RegisterCaseForm({
   const [lang, setLang] = useState<Lang | "">(defaults.lang ?? "");
   const [error, setError] = useState<string | null>(null);
   const [pending, start] = useTransition();
+  const [selected, setSelected] = useState<string[]>([]);
+  const [lead, setLead] = useState("");
+  const [deadline, setDeadline] = useState(() => new Date(Date.now() + 7 * 86400_000 + 5 * 3600_000).toISOString().slice(0, 10));
 
   const summaryIsMachine = !!defaults.summary && summary === defaults.summary;
   const collegiumNeedsCheck = collegiumCandidates.length !== 1;
@@ -212,7 +220,7 @@ export function RegisterCaseForm({
     if (!lang) return setError("Выберите язык обращения: от него зависит язык поручения и сопроводительного письма.");
     start(async () => {
       try {
-        const r = await registerCaseAction({
+        const r = await registerAndAssignAction({
           messageId,
           applicant: applicant.trim(),
           rkaNumber: rkaNumber.trim() || undefined,
@@ -222,10 +230,11 @@ export function RegisterCaseForm({
           summary: summaryIsMachine ? undefined : summary.trim() || undefined,
           lang,
           idempotencyKey: key(),
+          assign: lead ? { executorId: lead, coExecutorIds: selected.filter((x) => x !== lead), deadline } : null,
         });
         if (!r.ok) return setError(r.error);
-        const data = r.data as { caseId?: string } | undefined;
-        if (data?.caseId) router.push(`/cases/${data.caseId}`);
+        const data = r.data as { caseId?: string; assignError?: string | null } | undefined;
+        if (data?.caseId) router.push(`/cases/${data.caseId}${data.assignError ? `?assignError=${encodeURIComponent(data.assignError)}` : ""}`);
         else router.push("/registry");
       } catch {
         setError(NETWORK_ERROR);
@@ -313,12 +322,26 @@ export function RegisterCaseForm({
         </Select>
       </Field>
 
+      <div className="border-t border-line pt-4">
+        <p className="text-[14px] font-medium text-ink">Кому поручить <span className="font-normal text-ink-3">— можно сразу, можно позже на странице дела</span></p>
+        <div className="mt-2">
+          <ExecutorPicker members={members} selected={selected} lead={lead} onChange={(s, ld) => { setSelected(s); setLead(ld); }} disabled={pending} suggestedId={suggestedId} />
+        </div>
+        {selected.length > 0 && (
+          <div className="mt-3 max-w-xs">
+            <Field label="Срок подготовки проекта" hint="7 дней по умолчанию; не позднее 15 рабочих дней">
+              <Input type="date" value={deadline} onChange={(e) => setDeadline(e.target.value)} disabled={pending} />
+            </Field>
+          </div>
+        )}
+      </div>
+
       <ErrorText error={error} />
       <div className="flex flex-wrap items-center gap-3 border-t border-line pt-4">
         <Button type="submit" disabled={pending}>
-          {pending ? "Сохраняем…" : "Зарегистрировать обращение"}
+          {pending ? "Сохраняем…" : selected.length ? `Зарегистрировать и поручить${selected.length > 1 ? ` ${selected.length} исполнителям` : ""}` : "Зарегистрировать обращение"}
         </Button>
-        <span className="text-[12.5px] text-ink-3">Будет присвоен следующий номер дела в году поступления.</span>
+        <span className="text-[12.5px] text-ink-3">{selected.length ? "Письмо исполнителю не уйдёт сразу: на странице дела вы проверите текст и отправите его." : "Будет присвоен следующий номер дела в году поступления."}</span>
       </div>
     </form>
   );

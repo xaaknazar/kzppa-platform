@@ -1,5 +1,5 @@
 import "server-only";
-import { and, count, desc, eq, inArray, isNull, ne, notInArray } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, isNull, ne, notInArray } from "drizzle-orm";
 import { db, schema } from "@/db/client";
 import type { SessionUser } from "./auth";
 import { caseIntakeCompleteness } from "./services/cases";
@@ -64,7 +64,7 @@ export async function assignmentBoard(u: SessionUser) {
           .where(inArray(schema.cycles.caseId, ids))
           .groupBy(schema.votes.cycleId)
       : [],
-    db.select({ n: count() }).from(schema.cases).where(and(eq(schema.cases.organizationId, orgId), inArray(schema.cases.state, DONE_CASE))),
+    db.select({ n: count() }).from(schema.cases).where(and(eq(schema.cases.organizationId, orgId), inArray(schema.cases.state, DONE_CASE), gt(schema.cases.number, 0))),
     db
       .select({ n: count() })
       .from(schema.messages)

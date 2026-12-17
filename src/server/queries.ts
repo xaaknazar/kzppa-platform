@@ -35,7 +35,7 @@ export async function navCounts(u: SessionUser) {
         and(
           eq(schema.cases.organizationId, u.orgId),
           sql`${schema.cases.state} not in ('sent','closed','cancelled')`,
-          sql`not exists (select 1 from assignments a where a.case_id = ${schema.cases.id} and a.state <> 'access_error')`,
+          sql`not exists (select 1 from assignments a where a.case_id = ${schema.cases.id} and a.state not in ('access_error','cancelled'))`,
         ),
       );
     out.board = b.n;

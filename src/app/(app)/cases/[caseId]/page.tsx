@@ -15,10 +15,12 @@ import { DOC_CATEGORY_LABEL, type AssignmentState, type CaseState, type DocCateg
 import { LANG_LABEL } from "@/domain/language";
 import { OUTCOME_LABEL, type Tally } from "@/domain/quorum";
 import { suggestAttachments } from "@/server/services/outgoing";
+import { canReturnToInbox } from "@/server/services/return-to-inbox";
 import {
   AssignForm,
   AssignmentReview,
   ExecutorsCard,
+  ReturnToInboxPanel,
   ResubmitButton,
   CaseFieldsEditor,
   BroadcastPanel,
@@ -52,7 +54,7 @@ const TABS = [
 const caseTone = (s: string): Tone => (["sent", "closed"].includes(s) ? "ok" : ["rework", "suspended"].includes(s) ? "warn" : s === "cancelled" ? "neutral" : "petrol");
 const outTone = (s: string): Tone => (s === "sent" ? "ok" : ["unknown_result", "error", "bounced", "approval_stale"].includes(s) ? "bad" : s === "draft" ? "seal" : "neutral");
 
-export default async function CasePage({ params, searchParams }: { params: Promise<{ caseId: string }>; searchParams: Promise<{ tab?: string; cycle?: string }> }) {
+export default async function CasePage({ params, searchParams }: { params: Promise<{ caseId: string }>; searchParams: Promise<{ tab?: string; cycle?: string; assignError?: string }> }) {
   const u = await requireUser();
   const { caseId } = await params;
   const sp = await searchParams;
@@ -103,6 +105,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
   const t = cycle.tally as Tally | null;
   const finalVersion = cycle.finalVersionId ? d.documents.find((x) => x.v.id === cycle.finalVersionId) : undefined;
   const suggested = pkg || !pdf ? [] : await suggestAttachments(kase.id, cycle.id);
+  const returnCheck = isChair(u) && ["registered", "assigned"].includes(kase.state) ? await canReturnToInbox(kase.id) : { ok: false as const };
   const langMismatch = kase.conclusionLang && kase.lang && kase.conclusionLang !== kase.lang;
 
   return (
@@ -178,6 +181,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                   locked={["approved_to_send", "sending"].includes(activeAssignment.state) ? "Письмо сейчас отправляется — изменить исполнителей можно через минуту, после отправки." : null}
                 />
               )}
+              {sp.assignError && !activeAssignment && <Notice tone="warn" title="Обращение зарегистрировано, но поручить сразу не удалось">{sp.assignError}</Notice>}
               <NextStep {...{ d, cycle, chair, kase, executors, suggestedExecutorId, activeAssignment, drafts, t, finalVersion, card, pdf, signs, pkg, suggested, langMismatch: !!langMismatch, name, chairLink, chairSent: !!myInv?.sentAt, nextRound }} />
               <Section title="Сведения об обращении">
                 <KV
@@ -201,7 +205,11 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                 summarySource={kase.summarySource}
                 summaryMachine={kase.summaryMachine && !kase.summaryManual}
                 lang={kase.lang as "ru" | "kk" | null}
+                applicant={kase.applicant}
+                rkaNumber={kase.rkaNumber}
+                rkaDate={kase.rkaDate}
               />
+              {chair && returnCheck.ok && <ReturnToInboxPanel caseId={kase.id} number={formatBase(kase.number)} />}
             </div>
             <aside>
               <Section title="Маршрут дела" aside={<span className="text-[12px] text-ink-3">Цикл {cycle.number}</span>}>

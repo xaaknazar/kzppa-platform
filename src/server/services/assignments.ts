@@ -216,7 +216,7 @@ async function createAssignmentTx(tx: Tx, { user, actor, orgId }: { user: Sessio
 }
 
 /** Отзыв доступа исполнителей отменённого поручения (кроме тех, кто остаётся в новой команде). */
-async function cancelTx(tx: Tx, { orgId, actor }: { orgId: string; actor: Actor }, asg: typeof schema.assignments.$inferSelect, basis: string, resetCase: boolean, keep: string[] = []) {
+export async function cancelTx(tx: Tx, { orgId, actor }: { orgId: string; actor: Actor }, asg: typeof schema.assignments.$inferSelect, basis: string, resetCase: boolean, keep: string[] = []) {
   assertTransition(ASSIGNMENT, "assignment", asg.state as AssignmentState, "cancelled");
   await tx.update(schema.assignments).set({ state: "cancelled", approval: null, version: asg.version + 1 }).where(eq(schema.assignments.id, asg.id));
   const team = [asg.executorId, ...((asg.coExecutorIds as string[] | null) ?? [])].filter((id) => !keep.includes(id));

@@ -1,8 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray } from "drizzle-orm";
 import { db, schema } from "@/db/client";
 import { requireUser, isStaff } from "@/server/auth";
+import { suggestedExecutor } from "@/server/queries";
 import { extractCollegiumCandidates, machineSummary, toManifestItem } from "@/server/services/cases";
 import { summarizeManifest } from "@/domain/manifest";
 import { parseSubject } from "@/domain/matching";
@@ -83,11 +84,19 @@ export default async function MessagePage({ params }: { params: Promise<{ messag
     db
       .select({ id: schema.cases.id, number: schema.cases.number, year: schema.cases.year, applicant: schema.cases.applicant, rkaNumber: schema.cases.rkaNumber, state: schema.cases.state })
       .from(schema.cases)
-      .where(eq(schema.cases.organizationId, u.orgId))
+      .where(and(eq(schema.cases.organizationId, u.orgId), gt(schema.cases.number, 0)))
       .orderBy(desc(schema.cases.year), desc(schema.cases.number))
       .limit(3000),
   ]);
   const caseById = new Map(caseList.map((c) => [c.id, c]));
+  // Члены утверждённого состава — кандидаты в исполнители (как на странице дела; без технического администратора).
+  const memberRows = await db
+    .selectDistinct({ id: schema.users.id, fullName: schema.users.fullName, firstName: schema.users.firstName })
+    .from(schema.users)
+    .innerJoin(schema.orgRoles, eq(schema.orgRoles.userId, schema.users.id))
+    .where(and(eq(schema.users.organizationId, u.orgId), eq(schema.users.status, "active"), inArray(schema.orgRoles.role, ["member", "chair", "secretary"])));
+  const members = memberRows.sort((a, b) => a.fullName.localeCompare(b.fullName, "ru")).map((m) => ({ id: m.id, name: m.fullName, ready: !!m.firstName }));
+  const suggested = await suggestedExecutor(u.orgId);
 
   const manifest = summarizeManifest(atts.map(toManifestItem));
   const sc = readSourceCheck(msg.sourceCheck);
@@ -389,6 +398,8 @@ export default async function MessagePage({ params }: { params: Promise<{ messag
               <RegisterCaseForm
                 messageId={msg.id}
                 manifestIncomplete={!manifest.complete}
+                members={members}
+                suggestedId={suggested?.id ?? null}
                 defaults={{
                   applicant: parsed.applicantCandidates[0] ?? "",
                   applicantOptions: parsed.applicantCandidates,

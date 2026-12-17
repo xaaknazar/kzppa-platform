@@ -28,7 +28,7 @@ export const INTAKE: Graph<IntakeState> = {
 
 export const CASE: Graph<CaseState> = {
   registered: ["assigned", "suspended", "cancelled"],
-  assigned: ["in_progress", "suspended", "cancelled"],
+  assigned: ["registered", "in_progress", "suspended", "cancelled"],
   in_progress: ["review", "rework", "suspended"],
   review: ["approved", "rework", "in_progress"],
   rework: ["in_progress", "review"],
@@ -79,21 +79,24 @@ export const OUTGOING: Graph<OutgoingState> = {
   bounced: [],
 };
 
+// «cancelled» — поручение отменено председателем (отказ от текста или замена исполнителей);
+// история и письмо, если оно уходило, сохраняются, доступ отменённой команды отзывается.
 export const ASSIGNMENT: Graph<AssignmentState> = {
-  assigned_by_chair: ["access_granting"],
-  access_granting: ["access_verified", "access_error"],
-  access_error: ["access_granting"],
-  access_verified: ["draft_ready"],
-  draft_ready: ["text_on_approval"],
-  text_on_approval: ["approved_to_send", "draft_ready"],
+  assigned_by_chair: ["access_granting", "cancelled"],
+  access_granting: ["access_verified", "access_error", "cancelled"],
+  access_error: ["access_granting", "cancelled"],
+  access_verified: ["draft_ready", "cancelled"],
+  draft_ready: ["text_on_approval", "cancelled"],
+  text_on_approval: ["approved_to_send", "draft_ready", "cancelled"],
   approved_to_send: ["sending", "text_on_approval"],
   sending: ["sent", "approved_to_send"],
-  sent: ["receipt_confirmed", "in_work", "draft_submitted"],
-  receipt_confirmed: ["in_work", "draft_submitted"],
-  in_work: ["draft_submitted"],
-  draft_submitted: ["on_rework", "done"],
-  on_rework: ["draft_submitted"],
+  sent: ["receipt_confirmed", "in_work", "draft_submitted", "cancelled"],
+  receipt_confirmed: ["in_work", "draft_submitted", "cancelled"],
+  in_work: ["draft_submitted", "cancelled"],
+  draft_submitted: ["on_rework", "done", "cancelled"],
+  on_rework: ["draft_submitted", "cancelled"],
   done: [],
+  cancelled: [],
 };
 
 export class TransitionError extends Error {
@@ -158,6 +161,7 @@ export const ASSIGNMENT_STATE_LABEL: Record<AssignmentState, string> = {
   on_rework: "На доработке",
   done: "Выполнено",
   access_error: "Ошибка доступа",
+  cancelled: "Отменено",
 };
 
 export const OUTGOING_STATE_LABEL: Record<OutgoingState, string> = {

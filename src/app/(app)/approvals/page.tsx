@@ -89,7 +89,7 @@ export default async function ApprovalsPage() {
                             <dd className="text-ink-2 tnum">{materials ? `${materials} в рабочей области исполнителя` : "Не выбраны"}</dd>
                           </dl>
                         </div>
-                        <LinkButton href={`/cases/${c.id}?tab=assignments`} variant="seal">
+                        <LinkButton href={`/cases/${c.id}`} variant="seal">
                           Проверить и утвердить поручение
                         </LinkButton>
                       </div>

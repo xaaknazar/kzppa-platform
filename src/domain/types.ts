@@ -113,7 +113,8 @@ export type AssignmentState =
   | "draft_submitted"
   | "on_rework"
   | "done"
-  | "access_error";
+  | "access_error"
+  | "cancelled";
 
 export type VoteChoice = "for" | "against" | "abstain";
 

@@ -1,6 +1,6 @@
 import "server-only";
 import { nextInRotation } from "@/domain/rotation";
-import { and, asc, count, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { ne, and, asc, count, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import { db, schema } from "@/db/client";
 import { can } from "@/domain/acl";
 import type { SessionUser } from "./auth";
@@ -127,7 +127,7 @@ export async function caseDetail(u: SessionUser, caseId: string) {
   if (!can(u.principal, "case.read_root", { caseId })) return null;
   const kase = await db.query.cases.findFirst({ where: and(eq(schema.cases.id, caseId), eq(schema.cases.organizationId, u.orgId)) });
   if (!kase) return null;
-  const [messages, documents, cycles, assignments, outgoings, members, cards, signs, audits, tasks, users] = await Promise.all([
+  const [messages, documents, cycles, allAssignments, outgoings, members, cards, signs, audits, tasks, users] = await Promise.all([
     db.query.messages.findMany({ where: eq(schema.messages.caseId, caseId), orderBy: asc(sql`coalesce(${schema.messages.receivedAt}, ${schema.messages.processedAt})`) }),
     db
       .select({ d: schema.documents, v: schema.documentVersions })
@@ -152,7 +152,10 @@ export async function caseDetail(u: SessionUser, caseId: string) {
   // Исполнителями могут быть только члены утверждённого состава (не технический администратор).
   const roleRows = await db.select({ userId: schema.orgRoles.userId }).from(schema.orgRoles).where(and(eq(schema.orgRoles.organizationId, u.orgId), inArray(schema.orgRoles.role, ["member", "chair", "secretary"])));
   const commissionIds = new Set(roleRows.map((r) => r.userId));
-  return { kase, messages, attachments, manifests, documents, cycles, assignments, outgoings, members, cards, signs, audits, tasks, users, votes, completeness, commissionIds };
+  // Отменённые поручения — только история: действующим считается последнее неотменённое.
+  const cancelledAssignments = allAssignments.filter((a) => a.state === "cancelled");
+  const assignments = allAssignments.filter((a) => a.state !== "cancelled");
+  return { kase, messages, attachments, manifests, documents, cycles, assignments, cancelledAssignments, outgoings, members, cards, signs, audits, tasks, users, votes, completeness, commissionIds };
 }
 
 /** Рабочая область исполнителя: только порученные материалы, без корня и полной переписки. */
@@ -166,7 +169,7 @@ export async function executorWorkspace(u: SessionUser, caseId: string) {
     .innerJoin(schema.documentVersions, eq(schema.documentVersions.documentId, schema.documents.id))
     .where(and(eq(schema.documents.caseId, caseId), inArray(schema.documents.area, ["executor_workspace", "discussion"]), isNull(schema.documentVersions.deletedAt)))
     .orderBy(asc(schema.documentVersions.createdAt));
-  const assignment = await db.query.assignments.findFirst({ where: and(eq(schema.assignments.caseId, caseId), assignedTo(u.id)), orderBy: desc(schema.assignments.createdAt) });
+  const assignment = await db.query.assignments.findFirst({ where: and(eq(schema.assignments.caseId, caseId), assignedTo(u.id), ne(schema.assignments.state, "cancelled")), orderBy: desc(schema.assignments.createdAt) });
   const org = await db.query.organizations.findFirst({ where: eq(schema.organizations.id, u.orgId) });
   return { kase, docs, assignment, org };
 }

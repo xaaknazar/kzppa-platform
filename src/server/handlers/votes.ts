@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, ne, desc, eq, inArray, isNull } from "drizzle-orm";
 import { db, schema } from "@/db/client";
 import { formatBase } from "@/domain/numbering";
 import { salutationRu } from "@/domain/templates";
@@ -51,7 +51,7 @@ async function inviteHandler(row: OutboxRow) {
       const caseNo = formatBase(kase.number);
       const link = `${env.appUrl}/p/${inv.token}`;
       const name = [member.firstName, member.patronymic].filter(Boolean).join(" ") || member.fullName;
-      const asg = await db.query.assignments.findFirst({ where: and(eq(schema.assignments.caseId, kase.id), eq(schema.assignments.kind, "initial")), orderBy: desc(schema.assignments.createdAt) });
+      const asg = await db.query.assignments.findFirst({ where: and(eq(schema.assignments.caseId, kase.id), eq(schema.assignments.kind, "initial"), ne(schema.assignments.state, "cancelled")), orderBy: desc(schema.assignments.createdAt) });
       const team = asg ? await db.query.users.findMany({ where: inArray(schema.users.id, [asg.executorId, ...((asg.coExecutorIds as string[] | null) ?? [])]) }) : [];
       const teamIds = asg ? [asg.executorId, ...((asg.coExecutorIds as string[] | null) ?? [])] : [];
       const teamNames = teamIds.map((id) => team.find((u) => u.id === id)).filter((u): u is NonNullable<typeof u> => !!u).map((u) => (kase.lang === "kk" ? u.fullNameKk || u.fullName : u.fullName));

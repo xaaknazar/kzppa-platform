@@ -18,6 +18,8 @@ import { suggestAttachments } from "@/server/services/outgoing";
 import {
   AssignForm,
   AssignmentReview,
+  ExecutorsCard,
+  ResubmitButton,
   CaseFieldsEditor,
   BroadcastPanel,
   ClosePanel,
@@ -165,6 +167,17 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                   Передача дела исполнителю заблокирована до сохранения всех вложений или их исключения с основанием.
                 </Notice>
               )}
+              {chair && activeAssignment && activeAssignment.state !== "done" && activeAssignment.state !== "access_error" && cycle.state === "preparation" && (
+                <ExecutorsCard
+                  caseId={kase.id}
+                  assignmentId={activeAssignment.id}
+                  team={[activeAssignment.executorId, ...((activeAssignment.coExecutorIds as string[] | null) ?? []).filter((x) => x !== activeAssignment.executorId)].map((id) => ({ id, name: name(id) }))}
+                  members={executors.map((x) => ({ id: x.id, name: x.fullName, ready: !!x.firstName }))}
+                  deadline={activeAssignment.extendedUntil ?? activeAssignment.deadline}
+                  letterSent={!!activeAssignment.sentAt || ["sent", "receipt_confirmed", "in_work", "draft_submitted", "on_rework"].includes(activeAssignment.state)}
+                  locked={["approved_to_send", "sending"].includes(activeAssignment.state) ? "Письмо сейчас отправляется — изменить исполнителей можно через минуту, после отправки." : null}
+                />
+              )}
               <NextStep {...{ d, cycle, chair, kase, executors, suggestedExecutorId, activeAssignment, drafts, t, finalVersion, card, pdf, signs, pkg, suggested, langMismatch: !!langMismatch, name, chairLink, chairSent: !!myInv?.sentAt, nextRound }} />
               <Section title="Сведения об обращении">
                 <KV
@@ -265,11 +278,11 @@ export default async function CasePage({ params, searchParams }: { params: Promi
         {tab === "assignments" && (
           <div className="space-y-6">
             {cycleAssignments.length === 0 && <Empty title="Поручений по этому циклу нет">Назначьте исполнителя на вкладке «Обзор».</Empty>}
-            {[...cycleAssignments].reverse().map((a) => (
+            {[...cycleAssignments, ...(d.cancelledAssignments ?? []).filter((x) => cycleAssignments.length === 0 || x.cycleId === cycle.id || d.cycles.length === 1)].sort((x, y) => +y.createdAt - +x.createdAt).map((a) => (
               <Section
                 key={a.id}
                 title={`${a.kind === "finalization" ? "Поручение на финализацию" : "Поручение"}: ${teamNames(a)}`}
-                aside={<Badge tone={a.state === "text_on_approval" ? "seal" : a.state === "access_error" ? "bad" : ["sent", "done", "draft_submitted"].includes(a.state) ? "ok" : "petrol"}>{ASSIGNMENT_STATE_LABEL[a.state as AssignmentState]}</Badge>}
+                aside={<Badge tone={a.state === "text_on_approval" ? "seal" : a.state === "access_error" || a.state === "cancelled" ? "bad" : ["sent", "done", "draft_submitted"].includes(a.state) ? "ok" : "petrol"}>{ASSIGNMENT_STATE_LABEL[a.state as AssignmentState]}</Badge>}
               >
                 <KV
                   cols={3}
@@ -277,26 +290,19 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                     ["Назначено председателем", fmtDate(a.assignedAt, true)],
                     ["Срок", a.extendedUntil ? `${fmtDate(a.extendedUntil)} (продлено; было ${fmtDate(a.deadline)})` : fmtDate(a.deadline)],
                     ["Язык письма", LANG_LABEL[a.lang as "ru" | "kk"]],
-                    ["Рабочий доступ", a.accessResult ? ((a.accessResult as { workspace?: boolean }).workspace ? "Выдан и проверен, корень дела закрыт" : "Не подтверждён") : "Не выдан"],
+                    ["Доступ к делу", a.state === "cancelled" ? "Отозван (поручение отменено)" : a.accessResult ? ((a.accessResult as { workspace?: boolean }).workspace ? "Выдан" : "Не подтверждён") : "Не выдан"],
                     ["Письмо исполнителю", a.sentAt ? `Отправлено ${fmtDate(a.sentAt, true)}` : "Не отправлено"],
-                    ["Хеш текста", <Hash key="h" value={a.letterHash} />],
                   ]}
                 />
-                {a.state === "text_on_approval" && chair ? (
-                  <div className="mt-5">
-                    <AssignmentReview
-                      caseId={kase.id}
-                      assignment={{ id: a.id, version: a.version, subject: a.letterSubject ?? "", text: a.letterText ?? "", hash: a.letterHash ?? "", to: [a.executorId, ...((a.coExecutorIds as string[] | null) ?? [])].map((id) => d.users.find((x) => x.id === id)?.email).filter(Boolean).join(", "), lang: a.lang, deadline: a.extendedUntil ?? a.deadline ?? "", link: a.workspaceLink ?? "", materials: ((a.materialVersionIds as string[]) ?? []).length }}
-                    />
-                  </div>
-                ) : (
-                  a.letterText && (
-                    <details className="mt-4">
-                      <summary className="cursor-pointer text-[13px] text-petrol">Текст письма</summary>
-                      <p className="mt-2 text-[13px] font-medium text-ink">{a.letterSubject}</p>
-                      <pre className="mt-1 whitespace-pre-wrap rounded-md bg-sunken p-3 font-sans text-[13.5px] leading-relaxed text-ink-2">{a.letterText}</pre>
-                    </details>
-                  )
+                {a.state === "text_on_approval" && chair && (
+                  <p className="mt-4 text-[13.5px]"><Link className="text-petrol underline" href={`/cases/${kase.id}`}>Проверить и отправить письмо — на вкладке «Обзор»</Link></p>
+                )}
+                {a.letterText && (
+                  <details className="mt-4">
+                    <summary className="cursor-pointer text-[13px] text-petrol">Текст письма</summary>
+                    <p className="mt-2 text-[13px] font-medium text-ink">{a.letterSubject}</p>
+                    <pre className="mt-1 whitespace-pre-wrap rounded-md bg-sunken p-3 font-sans text-[13.5px] leading-relaxed text-ink-2">{a.letterText}</pre>
+                  </details>
                 )}
               </Section>
             ))}
@@ -500,7 +506,7 @@ function NextStep(p: {
   const lastSign = signs[signs.length - 1];
 
   // Назначение исполнителя
-  if (!a || (cycle.supplementary && !d.assignments.some((x) => x.cycleId === cycle.id || (!!cycle.roundOf && x.cycleId === cycle.roundOf)))) {
+  if (!a || a.state === "access_error" || (cycle.supplementary && !d.assignments.some((x) => x.cycleId === cycle.id || (!!cycle.roundOf && x.cycleId === cycle.roundOf)))) {
     return chair ? (
       <AssignForm caseId={kase.id} lang={kase.lang as "ru" | "kk" | null} blocked={!d.completeness.complete} members={p.executors.map((x) => ({ id: x.id, name: x.fullName, ready: !!x.firstName }))} suggestedId={p.suggestedExecutorId} />
     ) : (
@@ -508,14 +514,30 @@ function NextStep(p: {
     );
   }
   if (a.state === "text_on_approval") {
-    return (
-      <Notice tone="seal" title="Черновик поручения ждёт утверждения председателем">
-        Рабочий доступ исполнителю уже выдан, письмо не отправлено. <Link className="text-petrol underline" href={`/cases/${kase.id}?tab=assignments`}>Открыть текст поручения</Link>
+    const to = [a.executorId, ...((a.coExecutorIds as string[] | null) ?? []).filter((x) => x !== a.executorId)].map((id) => d.users.find((x) => x.id === id)?.email).filter(Boolean).join(", ");
+    return chair ? (
+      <Section title="Письмо исполнителю — проверьте и отправьте">
+        <AssignmentReview
+          caseId={kase.id}
+          assignment={{ id: a.id, version: a.version, subject: a.letterSubject ?? "", text: a.letterText ?? "", hash: a.letterHash ?? "", to, lang: a.lang, deadline: a.extendedUntil ?? a.deadline ?? "", link: a.workspaceLink ?? "", materials: ((a.materialVersionIds as string[]) ?? []).length }}
+        />
+      </Section>
+    ) : (
+      <Notice tone="seal" title="Поручение ждёт утверждения председателем" />
+    );
+  }
+  if (a.state === "draft_ready") {
+    // Текст поручения отклонён ранее (прежняя кнопка «Отклонить»): вернуть на проверку или сменить/отменить выше.
+    return chair ? (
+      <Notice tone="warn" title="Текст поручения был отклонён, письмо не отправлено">
+        Выберите: изменить исполнителей или отменить поручение (блок «Исполнитель» выше), либо вернуть текст на проверку.
+        <span className="mt-2 block"><ResubmitButton caseId={kase.id} assignmentId={a.id} /></span>
       </Notice>
+    ) : (
+      <Notice title="Поручение готовится председателем" />
     );
   }
   if (["sending", "approved_to_send"].includes(a.state)) return <Notice title="Поручение отправляется">Статус обновится после подтверждения почтовым провайдером.</Notice>;
-  if (a.state === "access_error") return <Notice tone="bad" title="Ошибка выдачи доступа">Проверьте адрес исполнителя в составе комиссии и назначьте заново.</Notice>;
 
   // Проект и предварительное одобрение
   if (cycle.state === "preparation") {

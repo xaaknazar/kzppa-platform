@@ -63,6 +63,16 @@ export async function rejectAssignmentAction(input: { assignmentId: string; reas
   return done(await asg.rejectAssignmentLetter(u, input), `/cases/${input.caseId}`, "/approvals");
 }
 
+export async function cancelAssignmentAction(input: { assignmentId: string; caseId: string; reason?: string }) {
+  const u = await requireUser();
+  return done(await asg.cancelAssignment(u, input), `/cases/${input.caseId}`, "/assignments", "/approvals");
+}
+
+export async function changeExecutorsAction(input: Parameters<typeof asg.changeExecutors>[1] & { caseId: string }) {
+  const u = await requireUser();
+  return done(await asg.changeExecutors(u, input), `/cases/${input.caseId}`, "/assignments", "/approvals");
+}
+
 export async function resubmitAssignmentAction(input: { assignmentId: string; caseId: string }) {
   const u = await requireUser();
   return done(await asg.resubmitAssignment(u, input), `/cases/${input.caseId}`);

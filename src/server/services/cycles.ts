@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, inArray, isNull, lte, max, sql } from "drizzle-orm";
+import { and, ne, asc, desc, eq, inArray, isNull, lte, max, sql } from "drizzle-orm";
 import { db, schema, type Tx } from "@/db/client";
 import { tally, type DecisionRule, type QuorumRule, OUTCOME_LABEL } from "@/domain/quorum";
 import { assertTransition, CASE, DOC_VERSION } from "@/domain/states";
@@ -223,7 +223,7 @@ export async function startNewRound(user: SessionUser, input: { cycleId: string;
       }
     }
     // Исполнитель снова присылает проект: поручение — в доработку (если оно было «проект представлен»).
-    const asg = await tx.query.assignments.findFirst({ where: and(eq(schema.assignments.caseId, kase.id), eq(schema.assignments.kind, "initial")), orderBy: desc(schema.assignments.createdAt) });
+    const asg = await tx.query.assignments.findFirst({ where: and(eq(schema.assignments.caseId, kase.id), eq(schema.assignments.kind, "initial"), ne(schema.assignments.state, "cancelled")), orderBy: desc(schema.assignments.createdAt) });
     if (asg?.state === "draft_submitted" && !input.reuseDraft) await tx.update(schema.assignments).set({ state: "on_rework", version: asg.version + 1 }).where(eq(schema.assignments.id, asg.id));
     const to = kase.state === "review" ? "rework" : kase.state;
     if (to !== kase.state) assertTransition(CASE, "case", kase.state as never, to as never);
@@ -451,7 +451,7 @@ export async function prepareSignablePdf(user: SessionUser, input: { cycleId: st
     let tpl: { sub: string[]; issues: string[]; docxWithQr: Uint8Array } | null = null;
     let pdfSource: { bytes: Uint8Array; format: "pdf" | "docx"; filename: string } = { bytes: src.bytes, format: fmt as "pdf" | "docx", filename: source.filename ?? "conclusion" };
     // Коллективное поручение: подписи всех исполнителей, если их нет в проекте.
-    const lastAsg = await tx.query.assignments.findFirst({ where: and(eq(schema.assignments.caseId, kase.id), eq(schema.assignments.kind, "initial")), orderBy: desc(schema.assignments.createdAt) });
+    const lastAsg = await tx.query.assignments.findFirst({ where: and(eq(schema.assignments.caseId, kase.id), eq(schema.assignments.kind, "initial"), ne(schema.assignments.state, "cancelled")), orderBy: desc(schema.assignments.createdAt) });
     const teamIds = lastAsg ? [lastAsg.executorId, ...((lastAsg.coExecutorIds as string[] | null) ?? [])] : [];
     const teamRows = teamIds.length ? await tx.query.users.findMany({ where: inArray(schema.users.id, teamIds) }) : [];
     const teamNames = teamIds.map((id) => teamRows.find((u) => u.id === id)?.fullName).filter((x): x is string => !!x);

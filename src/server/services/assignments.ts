@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, inArray, ne } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, notInArray } from "drizzle-orm";
 import { db, schema, type Tx } from "@/db/client";
 import { assignmentHash, checkApproval, type Approval } from "@/domain/approval";
 import { can, type Principal } from "@/domain/acl";
@@ -7,7 +7,7 @@ import { assignmentLetter } from "@/domain/templates";
 import { assertTransition, ASSIGNMENT, CASE } from "@/domain/states";
 import { formatBase } from "@/domain/numbering";
 import type { AssignmentState, CaseRole, Lang } from "@/domain/types";
-import { audit } from "../audit";
+import { audit, type Actor } from "../audit";
 import { CommandError, expectVersion, runCommand } from "../command";
 import { enqueue } from "../outbox";
 import { packageHash } from "@/domain/hash";
@@ -102,11 +102,20 @@ async function setState(tx: Tx, asg: { id: string; state: string; version: numbe
  * выдаёт ограниченный доступ к рабочей области, проверяет его и готовит черновик
  * поручения на языке обращения. Письмо остаётся черновиком до утверждения текста.
  */
-export async function assignExecutor(
-  user: SessionUser,
-  input: { caseId: string; executorId: string; coExecutorIds?: string[]; deadline: string; task: string; lang?: Lang | null; kind?: "initial" | "finalization"; idempotencyKey: string },
-) {
+type AssignInput = { caseId: string; executorId: string; coExecutorIds?: string[]; deadline: string; task: string; lang?: Lang | null; kind?: "initial" | "finalization" };
+
+export async function assignExecutor(user: SessionUser, input: AssignInput & { idempotencyKey: string }) {
   return runCommand({ name: "assignment.assign", user, idempotencyKey: input.idempotencyKey, permission: { action: "case.assign_executor", caseId: input.caseId } }, async ({ tx, actor, orgId }) => {
+    // Действующее поручение этого дела заменяется новым (раньше оставалось параллельно).
+    const live = await tx.query.assignments.findMany({ where: and(eq(schema.assignments.caseId, input.caseId), notInArray(schema.assignments.state, ["done", "cancelled", "approved_to_send", "sending"])) });
+    for (const old of live.filter((x) => x.kind === (input.kind ?? "initial"))) await cancelTx(tx, { orgId, actor }, old, "Заменено новым поручением", false);
+    return createAssignmentTx(tx, { user, actor, orgId }, input);
+  });
+}
+
+/** Создание поручения: доступ каждому исполнителю, проверка прав, черновик письма на утверждение. */
+async function createAssignmentTx(tx: Tx, { user, actor, orgId }: { user: SessionUser; actor: Actor; orgId: string }, input: AssignInput) {
+  {
     const kase = await tx.query.cases.findFirst({ where: and(eq(schema.cases.id, input.caseId), eq(schema.cases.organizationId, orgId)) });
     if (!kase) throw new CommandError("Дело не найдено");
     const exec = await tx.query.users.findFirst({ where: and(eq(schema.users.id, input.executorId), eq(schema.users.organizationId, orgId), eq(schema.users.status, "active")) });
@@ -203,8 +212,78 @@ export async function assignExecutor(
       }
     }
     return { assignmentId: asg.id, letterHash: built.hash };
+  }
+}
+
+/** Отзыв доступа исполнителей отменённого поручения (кроме тех, кто остаётся в новой команде). */
+async function cancelTx(tx: Tx, { orgId, actor }: { orgId: string; actor: Actor }, asg: typeof schema.assignments.$inferSelect, basis: string, resetCase: boolean, keep: string[] = []) {
+  assertTransition(ASSIGNMENT, "assignment", asg.state as AssignmentState, "cancelled");
+  await tx.update(schema.assignments).set({ state: "cancelled", approval: null, version: asg.version + 1 }).where(eq(schema.assignments.id, asg.id));
+  const team = [asg.executorId, ...((asg.coExecutorIds as string[] | null) ?? [])].filter((id) => !keep.includes(id));
+  if (team.length) {
+    const members = await tx.query.caseMembers.findMany({ where: and(eq(schema.caseMembers.caseId, asg.caseId), eq(schema.caseMembers.role, "executor"), eq(schema.caseMembers.active, true), inArray(schema.caseMembers.userId, team)) });
+    for (const m of members) {
+      await tx.update(schema.caseMembers).set({ active: false, revokedAt: new Date() }).where(eq(schema.caseMembers.id, m.id));
+      await audit(tx, { orgId, actor, action: "access.revoke", objectType: "case_member", objectId: m.id, caseId: asg.caseId, basis });
+    }
+  }
+  await audit(tx, { orgId, actor, action: "assignment.cancel", objectType: "assignment", objectId: asg.id, caseId: asg.caseId, before: { state: asg.state }, after: { state: "cancelled" }, basis });
+  if (resetCase && asg.kind === "initial") {
+    const kase = await tx.query.cases.findFirst({ where: eq(schema.cases.id, asg.caseId) });
+    if (kase?.state === "assigned") {
+      assertTransition(CASE, "case", "assigned", "registered");
+      await tx.update(schema.cases).set({ state: "registered", executorId: null, version: kase.version + 1, updatedAt: new Date() }).where(eq(schema.cases.id, kase.id));
+    } else if (kase) {
+      await tx.update(schema.cases).set({ executorId: null, updatedAt: new Date() }).where(eq(schema.cases.id, kase.id));
+    }
+  }
+}
+
+/**
+ * «Отменить поручение»: председатель отказывается от поручения (например, не тот исполнитель).
+ * Письмо не уходит (или уже ушедшее остаётся в истории), доступ отзывается, дело снова ждёт решения «Кому поручить».
+ */
+export async function cancelAssignment(user: SessionUser, input: { assignmentId: string; reason?: string }) {
+  const asg0 = await db.query.assignments.findFirst({ where: eq(schema.assignments.id, input.assignmentId) });
+  return runCommand({ name: "assignment.cancel", user, permission: { action: "case.assign_executor", caseId: asg0?.caseId } }, async ({ tx, actor, orgId }) => {
+    const asg = await tx.query.assignments.findFirst({ where: and(eq(schema.assignments.id, input.assignmentId), eq(schema.assignments.organizationId, orgId)) });
+    if (!asg) throw new CommandError("Поручение не найдено");
+    if (["approved_to_send", "sending"].includes(asg.state)) throw new CommandError("Письмо уже отправляется — дождитесь отправки, затем измените исполнителей");
+    if (["done", "cancelled"].includes(asg.state)) throw new CommandError("Поручение уже завершено");
+    await cancelTx(tx, { orgId, actor }, asg, input.reason?.trim() || "Отменено председателем", true);
+    return { ok: true };
   });
 }
+
+/**
+ * «Изменить исполнителей»: новый ответственный и/или соисполнители. Прежнее поручение отменяется,
+ * создаётся новое с тем же сроком и предметом; письмо новой команде снова ждёт утверждения председателя.
+ * Доступ остаётся у тех, кто есть в новой команде, у выбывших — отзывается.
+ */
+export async function changeExecutors(user: SessionUser, input: { assignmentId: string; executorId: string; coExecutorIds?: string[]; deadline?: string | null; idempotencyKey: string }) {
+  const asg0 = await db.query.assignments.findFirst({ where: eq(schema.assignments.id, input.assignmentId) });
+  return runCommand({ name: "assignment.change_executors", user, idempotencyKey: input.idempotencyKey, permission: { action: "case.assign_executor", caseId: asg0?.caseId } }, async ({ tx, actor, orgId }) => {
+    const asg = await tx.query.assignments.findFirst({ where: and(eq(schema.assignments.id, input.assignmentId), eq(schema.assignments.organizationId, orgId)) });
+    if (!asg) throw new CommandError("Поручение не найдено");
+    if (["approved_to_send", "sending"].includes(asg.state)) throw new CommandError("Письмо уже отправляется — дождитесь отправки, затем измените исполнителей");
+    if (["done", "cancelled"].includes(asg.state)) throw new CommandError("Поручение уже завершено — назначьте исполнителя заново");
+    const newTeam = [input.executorId, ...(input.coExecutorIds ?? [])];
+    await cancelTx(tx, { orgId, actor }, asg, "Изменён состав исполнителей", false, newTeam);
+    const today = new Date().toISOString().slice(0, 10);
+    const prevDeadline = asg.extendedUntil ?? asg.deadline;
+    return createAssignmentTx(tx, { user, actor, orgId }, {
+      caseId: asg.caseId,
+      executorId: input.executorId,
+      coExecutorIds: input.coExecutorIds,
+      deadline: input.deadline || (prevDeadline && prevDeadline >= today ? prevDeadline : addDaysIso(7)),
+      task: asg.task,
+      lang: asg.lang as Lang,
+      kind: asg.kind as "initial" | "finalization",
+    });
+  });
+}
+
+const addDaysIso = (n: number) => new Date(Date.now() + n * 86400_000 + 5 * 3600_000).toISOString().slice(0, 10);
 
 /** Правка текста/срока черновика — согласие (если было) аннулируется (FLOW-02). */
 export async function editAssignmentLetter(user: SessionUser, input: { assignmentId: string; expectedVersion: number; subject: string; text: string; deadline?: string | null }) {

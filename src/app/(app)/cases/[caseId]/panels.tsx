@@ -15,7 +15,8 @@ import {
   preapproveAction,
   preparePdfAction,
   prepareRkaPackageAction,
-  rejectAssignmentAction,
+  cancelAssignmentAction,
+  changeExecutorsAction,
   rejectPackageAction,
   resolveUnknownSendAction,
   startNewRoundAction,
@@ -67,82 +68,175 @@ function addDays(n: number) {
 
 /* ───────── Назначение исполнителя (ACL-03, FLOW-01) ───────── */
 
-export function AssignForm({ caseId, lang, blocked, members, suggestedId }: { caseId: string; lang: "ru" | "kk" | null; blocked: boolean; members: { id: string; name: string; ready: boolean }[]; suggestedId?: string | null }) {
+type Member = { id: string; name: string; ready: boolean };
+
+/**
+ * «Кому поручить»: отметить одного или нескольких членов комиссии. При нескольких —
+ * выбрать ответственного (он первым в письме и подписывает проект первым).
+ */
+function ExecutorPicker(p: { members: Member[]; selected: string[]; lead: string; onChange: (selected: string[], lead: string) => void; disabled?: boolean; suggestedId?: string | null }) {
+  const [q, setQ] = useState("");
+  const shown = p.members.filter((m) => !q.trim() || m.name.toLowerCase().includes(q.trim().toLowerCase()));
+  const toggle = (id: string, on: boolean) => {
+    const next = on ? [...p.selected, id] : p.selected.filter((x) => x !== id);
+    const lead = next.includes(p.lead) ? p.lead : next[0] ?? "";
+    p.onChange(next, lead);
+  };
+  const suggested = p.suggestedId ? p.members.find((m) => m.id === p.suggestedId) : undefined;
+  return (
+    <div>
+      <div className="flex flex-wrap items-center gap-3">
+        <Input className="max-w-xs" placeholder="Поиск по фамилии" value={q} onChange={(e) => setQ(e.target.value)} disabled={p.disabled} />
+        {suggested && !p.selected.includes(suggested.id) && (
+          <button type="button" className="text-[13px] text-petrol underline" disabled={p.disabled} onClick={() => toggle(suggested.id, true)}>
+            Следующий по очереди: {suggested.name} — добавить
+          </button>
+        )}
+      </div>
+      <div className="mt-3 grid max-h-80 gap-x-4 gap-y-1 overflow-y-auto rounded-md border border-line p-3 sm:grid-cols-2">
+        {[...shown.filter((m) => p.selected.includes(m.id)), ...shown.filter((m) => !p.selected.includes(m.id))].map((m) => {
+          const on = p.selected.includes(m.id);
+          return (
+            <div key={m.id} className={`rounded px-1.5 py-1 ${on ? "bg-petrol-50" : ""}`}>
+              <label className="flex items-start gap-2 text-[13.5px] text-ink">
+                <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-[var(--color-petrol)]" checked={on} disabled={p.disabled || (!on && p.selected.length >= 10)} onChange={(e) => toggle(m.id, e.target.checked)} />
+                <span>
+                  {m.name}
+                  {!m.ready && <span className="ml-1 text-[11.5px] text-warn">нет обращения по имени</span>}
+                </span>
+              </label>
+              {on && p.selected.length > 1 && (
+                <label className="ml-6 mt-0.5 flex items-center gap-1.5 text-[12px] text-ink-3">
+                  <input type="radio" name="lead" checked={p.lead === m.id} onChange={() => p.onChange(p.selected, m.id)} disabled={p.disabled} />
+                  {p.lead === m.id ? <span className="font-medium text-petrol">ответственный</span> : "сделать ответственным"}
+                </label>
+              )}
+            </div>
+          );
+        })}
+        {!shown.length && <p className="text-[13px] text-ink-3">Никого не нашли</p>}
+      </div>
+      <p className="mt-2 text-[12.5px] text-ink-3">
+        {p.selected.length === 0
+          ? "Отметьте одного члена комиссии или нескольких — для коллективного поручения."
+          : p.selected.length === 1
+            ? `Исполнитель: ${p.members.find((m) => m.id === p.selected[0])?.name}.`
+            : `Коллективное поручение: ${p.selected.length} исполнителей, ответственный — ${p.members.find((m) => m.id === p.lead)?.name}. Одно письмо уйдёт всем, проект может прислать любой.`}
+      </p>
+    </div>
+  );
+}
+
+export function AssignForm({ caseId, lang, blocked, members, suggestedId }: { caseId: string; lang: "ru" | "kk" | null; blocked: boolean; members: Member[]; suggestedId?: string | null }) {
   const { pending, error, run } = useAction();
   const key = useKey();
-  const [executorId, setExecutor] = useState(suggestedId && members.some((m) => m.id === suggestedId) ? suggestedId : "");
+  const [selected, setSelected] = useState<string[]>([]);
+  const [lead, setLead] = useState("");
   // Практика Комиссии: проект заключения — в течение недели после поручения.
   const [deadline, setDeadline] = useState(addDays(7));
   const [task, setTask] = useState("изучить материалы обращения и подготовить проект заключения Комиссии");
   const [l, setL] = useState<"ru" | "kk" | "">(lang ?? "");
-  const [collective, setCollective] = useState(false);
-  const [co, setCo] = useState<string[]>([]);
-  const sel = members.find((m) => m.id === executorId);
-  const coIds = collective ? co.filter((x) => x !== executorId) : [];
+  const co = selected.filter((x) => x !== lead);
   return (
-    <Section title="Назначить исполнителя">
-      {blocked && <Notice tone="bad" title="Назначение заблокировано: поступление не завершено">Сначала дождитесь загрузки всех вложений или исключите недоступные с основанием.</Notice>}
-      <p className="mb-4 text-[13.5px] text-ink-3">
-        После назначения исполнитель сразу получит доступ только к рабочей области этого дела, а платформа подготовит черновик поручения. Письмо уйдёт лишь после того, как вы утвердите его текст.
-      </p>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label={collective ? "Ответственный исполнитель" : "Исполнитель из состава комиссии"} hint={suggestedId && executorId === suggestedId ? "Следующий по очереди автоматического распределения" : undefined} error={sel && !sel.ready ? "В профиле не подтверждено обращение по имени и отчеству" : null}>
-          <Select value={executorId} onChange={(e) => setExecutor(e.target.value)} disabled={blocked}>
-            <option value="">Выберите участника</option>
-            {members.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.name}
-                {m.ready ? "" : " (нет обращения)"}
-              </option>
-            ))}
-          </Select>
-        </Field>
-        <Field label="Срок" hint="По умолчанию 7 дней; по п. 27 Положения — не позднее 15 рабочих дней">
+    <Section title="Кому поручить">
+      {blocked && <Notice tone="bad" title="Поручить пока нельзя: не все вложения письма РКА сохранены">Откройте вкладку «Поступление» и дождитесь загрузки или исключите недоступный файл с основанием.</Notice>}
+      <ExecutorPicker members={members} selected={selected} lead={lead} onChange={(s, ld) => { setSelected(s); setLead(ld); }} disabled={blocked} suggestedId={suggestedId} />
+      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+        <Field label="Срок подготовки проекта" hint="По умолчанию 7 дней; не позднее 15 рабочих дней (п. 27 Положения)">
           <Input type="date" value={deadline} min={addDays(0)} onChange={(e) => setDeadline(e.target.value)} disabled={blocked} />
         </Field>
-        <Field label="Язык поручения" hint={lang ? "По языку исходного обращения" : "Язык обращения не определён автоматически"}>
+        <Field label="Язык письма" hint={lang ? "По языку обращения" : "Язык обращения не определён — выберите"}>
           <Select value={l} onChange={(e) => setL(e.target.value as "ru" | "kk")} disabled={blocked}>
             <option value="">Выберите язык</option>
             <option value="ru">Русский</option>
             <option value="kk">Қазақша</option>
           </Select>
         </Field>
-        <div className="sm:col-span-2">
-          <Field label="Предмет поручения" hint="Сохраняется в карточке поручения">
-            <Textarea rows={2} value={task} onChange={(e) => setTask(e.target.value)} disabled={blocked} />
-          </Field>
-        </div>
-        <div className="sm:col-span-2">
-          <label className="flex items-start gap-2.5 text-[14px] text-ink">
-            <input type="checkbox" className="mt-1 size-4 accent-[var(--color-petrol)]" checked={collective} onChange={(e) => setCollective(e.target.checked)} disabled={blocked} />
-            <span>
-              Поручить нескольким членам комиссии
-              <span className="block text-[12.5px] text-ink-3">Одно письмо уйдёт всем исполнителям сразу, доступ к делу получит каждый, проект может прислать любой из них.</span>
-            </span>
-          </label>
-          {collective && (
-            <fieldset className="mt-3 rounded-md border border-line p-3">
-              <legend className="px-1 text-[13px] font-medium text-ink-2">Соисполнители{coIds.length ? ` — выбрано ${coIds.length}` : ""}</legend>
-              <div className="grid max-h-72 gap-x-4 gap-y-1.5 overflow-y-auto sm:grid-cols-2">
-                {members
-                  .filter((m) => m.id !== executorId)
-                  .map((m) => (
-                    <label key={m.id} className="flex items-center gap-2 text-[13.5px] text-ink">
-                      <input type="checkbox" checked={co.includes(m.id)} onChange={(e) => setCo(e.target.checked ? [...co, m.id] : co.filter((x) => x !== m.id))} disabled={blocked || (!co.includes(m.id) && coIds.length >= 9)} />
-                      {m.name}
-                    </label>
-                  ))}
-              </div>
-            </fieldset>
-          )}
-        </div>
       </div>
+      <details className="mt-3">
+        <summary className="cursor-pointer text-[13px] text-petrol">Предмет поручения</summary>
+        <div className="mt-2"><Textarea rows={2} value={task} onChange={(e) => setTask(e.target.value)} disabled={blocked} /></div>
+      </details>
       <Err error={error} />
-      <div className="mt-4">
-        <Button disabled={blocked || pending || !executorId || !l || !deadline || (collective && !coIds.length)} onClick={() => run(() => assignExecutorAction({ caseId, executorId, coExecutorIds: coIds, deadline, task, lang: l || null, idempotencyKey: key }))}>
-          {pending ? "Назначаем и проверяем доступ…" : coIds.length ? `Назначить ${coIds.length + 1} исполнителей и подготовить поручение` : "Назначить и подготовить поручение"}
+      <div className="mt-4 flex flex-wrap items-center gap-3">
+        <Button disabled={blocked || pending || !lead || !l || !deadline} onClick={() => run(() => assignExecutorAction({ caseId, executorId: lead, coExecutorIds: co, deadline, task, lang: l || null, idempotencyKey: key }))}>
+          {pending ? "Готовим поручение…" : selected.length > 1 ? `Поручить ${selected.length} исполнителям` : "Поручить"}
         </Button>
+        <span className="text-[12.5px] text-ink-3">Письмо исполнителю пока не уйдёт: вы увидите текст и отправите его сами.</span>
       </div>
+    </Section>
+  );
+}
+
+/**
+ * Текущие исполнители дела и их изменение: заменить ответственного, добавить или убрать
+ * соисполнителей (коллективное поручение), либо отменить поручение и выбрать заново.
+ */
+export function ExecutorsCard(p: { caseId: string; assignmentId: string; team: { id: string; name: string }[]; members: Member[]; deadline: string | null; letterSent: boolean; locked?: string | null }) {
+  const { pending, error, run } = useAction();
+  const key = useKey();
+  const [open, setOpen] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [selected, setSelected] = useState<string[]>(p.team.map((t) => t.id));
+  const [lead, setLead] = useState(p.team[0]?.id ?? "");
+  const [deadline, setDeadline] = useState(p.deadline && p.deadline >= addDays(0) ? p.deadline : addDays(7));
+  const co = selected.filter((x) => x !== lead);
+  const same = selected.length === p.team.length && lead === p.team[0]?.id && selected.every((x) => p.team.some((t) => t.id === x));
+  return (
+    <Section
+      title={p.team.length > 1 ? "Исполнители (коллективное поручение)" : "Исполнитель"}
+      aside={
+        !open && !p.locked ? (
+          <div className="flex gap-2">
+            <Button size="sm" variant="secondary" onClick={() => setOpen(true)}>Изменить исполнителей</Button>
+            <Button size="sm" variant="ghost" onClick={() => setConfirmCancel(true)}>Отменить поручение</Button>
+          </div>
+        ) : null
+      }
+    >
+      <ul className="space-y-1 text-[14px] text-ink">
+        {p.team.map((t, i) => (
+          <li key={t.id}>
+            {t.name}
+            {p.team.length > 1 && i === 0 && <span className="ml-2 text-[12.5px] text-ink-3">ответственный</span>}
+          </li>
+        ))}
+      </ul>
+      {p.locked && <p className="mt-2 text-[12.5px] text-ink-3">{p.locked}</p>}
+      {confirmCancel && (
+        <div className="mt-4 rounded-md border border-bad/30 bg-bad-50 p-3">
+          <p className="text-[13.5px] text-ink">
+            Поручение будет отменено, доступ исполнителей к делу закрыт, и дело вернётся к шагу «Кому поручить».
+            {p.letterSent ? " Письмо уже было отправлено исполнителю — при необходимости предупредите его." : " Письмо исполнителю не отправлялось."}
+          </p>
+          <div className="mt-3 flex gap-2">
+            <Button variant="danger" disabled={pending} onClick={() => run(() => cancelAssignmentAction({ assignmentId: p.assignmentId, caseId: p.caseId }), () => setConfirmCancel(false))}>
+              {pending ? "Отменяем…" : "Да, отменить поручение"}
+            </Button>
+            <Button variant="ghost" onClick={() => setConfirmCancel(false)}>Не отменять</Button>
+          </div>
+        </div>
+      )}
+      {open && (
+        <div className="mt-4">
+          <ExecutorPicker members={p.members} selected={selected} lead={lead} onChange={(s, ld) => { setSelected(s); setLead(ld); }} />
+          <div className="mt-4 max-w-xs">
+            <Field label="Срок подготовки проекта"><Input type="date" value={deadline} onChange={(e) => setDeadline(e.target.value)} /></Field>
+          </div>
+          <p className="mt-3 text-[12.5px] text-ink-3">
+            {p.letterSent
+              ? "Прежнее поручение будет отменено; новой команде подготовится письмо — вы проверите и отправите его. Выбывшие потеряют доступ к делу."
+              : "Письмо ещё не отправлялось: текст пересоберётся на новых исполнителей и снова будет ждать вашей проверки."}
+          </p>
+          <div className="mt-3 flex gap-2">
+            <Button disabled={pending || !lead || same} onClick={() => run(() => changeExecutorsAction({ assignmentId: p.assignmentId, executorId: lead, coExecutorIds: co, deadline, idempotencyKey: key, caseId: p.caseId }), () => setOpen(false))}>
+              {pending ? "Сохраняем…" : "Сохранить исполнителей"}
+            </Button>
+            <Button variant="ghost" onClick={() => { setOpen(false); setSelected(p.team.map((t) => t.id)); setLead(p.team[0]?.id ?? ""); }}>Отмена</Button>
+          </div>
+        </div>
+      )}
+      <Err error={error} />
     </Section>
   );
 }
@@ -155,17 +249,12 @@ export function AssignmentReview({ caseId, assignment: a }: { caseId: string; as
   const [editing, setEditing] = useState(false);
   const [subject, setSubject] = useState(a.subject);
   const [text, setText] = useState(a.text);
-  const [reject, setReject] = useState<string | null>(null);
   return (
     <div className="rounded-lg border border-seal/40 bg-seal-50/40 p-4">
-      <p className="text-[14px] font-semibold text-ink">Проверьте письмо перед отправкой</p>
-      <dl className="mt-3 grid gap-x-6 gap-y-2 text-[13.5px] sm:grid-cols-2">
-        <div><dt className="text-ink-3">Кому</dt><dd className="text-ink">{a.to} (без копий другим членам)</dd></div>
-        <div><dt className="text-ink-3">Язык</dt><dd className="text-ink">{a.lang === "kk" ? "Қазақша" : "Русский"}</dd></div>
+      <dl className="grid gap-x-6 gap-y-2 text-[13.5px] sm:grid-cols-3">
+        <div><dt className="text-ink-3">Кому</dt><dd className="break-words text-ink">{a.to}</dd></div>
         <div><dt className="text-ink-3">Срок</dt><dd className="text-ink tnum">{new Date(`${a.deadline}T00:00:00+05:00`).toLocaleDateString("ru-RU")}</dd></div>
-        <div><dt className="text-ink-3">Ссылка на рабочую область</dt><dd className="truncate text-ink">{a.link}</dd></div>
-        <div><dt className="text-ink-3">Материалов в рабочей области</dt><dd className="text-ink tnum">{a.materials}</dd></div>
-        <div><dt className="text-ink-3">Версия текста</dt><dd><Hash value={a.hash} /></dd></div>
+        <div><dt className="text-ink-3">Язык</dt><dd className="text-ink">{a.lang === "kk" ? "Қазақша" : "Русский"}</dd></div>
       </dl>
       {editing ? (
         <div className="mt-4 space-y-3">
@@ -185,26 +274,15 @@ export function AssignmentReview({ caseId, assignment: a }: { caseId: string; as
         </div>
       )}
       <Err error={error} />
-      {reject !== null ? (
-        <div className="mt-4 space-y-2">
-          <Field label="Причина отклонения"><Textarea rows={2} value={reject} onChange={(e) => setReject(e.target.value)} /></Field>
-          <div className="flex gap-2">
-            <Button variant="danger" disabled={pending || reject.trim().length < 3} onClick={() => run(() => rejectAssignmentAction({ assignmentId: a.id, reason: reject, caseId }), () => setReject(null))}>Отклонить черновик</Button>
-            <Button variant="ghost" onClick={() => setReject(null)}>Не отклонять</Button>
-          </div>
+      {!editing && (
+        <div className="mt-4 flex flex-wrap gap-2">
+          <Button variant="seal" disabled={pending} onClick={() => run(() => approveAssignmentAction({ assignmentId: a.id, shownHash: a.hash, idempotencyKey: key, caseId }))}>
+            {pending ? "Отправляем…" : "Утвердить и отправить исполнителю"}
+          </Button>
+          <Button variant="secondary" onClick={() => setEditing(true)}>Изменить текст</Button>
         </div>
-      ) : (
-        !editing && (
-          <div className="mt-4 flex flex-wrap gap-2">
-            <Button variant="seal" disabled={pending} onClick={() => run(() => approveAssignmentAction({ assignmentId: a.id, shownHash: a.hash, idempotencyKey: key, caseId }))}>
-              {pending ? "Утверждаем и отправляем…" : "Утвердить поручение и отправить"}
-            </Button>
-            <Button variant="secondary" onClick={() => setEditing(true)}>Изменить текст</Button>
-            <Button variant="ghost" onClick={() => setReject("")}>Отклонить</Button>
-          </div>
-        )
       )}
-      <p className="mt-3 text-[12.5px] text-ink-3">Согласие относится только к этой версии. Изменение текста, адресата, срока или состава материалов потребует повторного утверждения.</p>
+      <p className="mt-3 text-[12.5px] text-ink-3">Сменить исполнителей или отказаться от поручения — в блоке «Исполнитель» выше.</p>
     </div>
   );
 }
@@ -710,8 +788,8 @@ export function PackagePanel({ caseId, outgoing: o, draftOptions, included, lang
   const { pending, error, run } = useAction();
   const key = useKey();
   const [picked, setPicked] = useState<string[]>(included);
-  const [reject, setReject] = useState<string | null>(null);
   const [previewSent, setPreviewSent] = useState(false);
+  const [reject, setReject] = useState<string | null>(null);
   const changed = picked.length !== included.length || picked.some((x) => !included.includes(x));
   return (
     <div className="rounded-lg border border-seal/40 bg-seal-50/40 p-4">

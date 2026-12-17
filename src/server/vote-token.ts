@@ -1,5 +1,5 @@
 import "server-only";
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, ne, desc, eq, inArray } from "drizzle-orm";
 import { db, schema } from "@/db/client";
 import { loadUserById } from "./auth";
 import { discussion } from "./queries";
@@ -28,7 +28,7 @@ export async function voteTokenView(token: string) {
   if (!r) return null;
   const d = await discussion(r.user, r.inv.cycleId);
   if (!d) return null;
-  const asg = await db.query.assignments.findFirst({ where: and(eq(schema.assignments.caseId, d.kase.id), eq(schema.assignments.kind, "initial")), orderBy: desc(schema.assignments.createdAt) });
+  const asg = await db.query.assignments.findFirst({ where: and(eq(schema.assignments.caseId, d.kase.id), eq(schema.assignments.kind, "initial"), ne(schema.assignments.state, "cancelled")), orderBy: desc(schema.assignments.createdAt) });
   const ids = asg ? [asg.executorId, ...((asg.coExecutorIds as string[] | null) ?? [])] : [];
   const team = ids.length ? await db.query.users.findMany({ where: inArray(schema.users.id, ids) }) : [];
   const names = ids.map((id) => team.find((u) => u.id === id)?.fullName).filter(Boolean) as string[];

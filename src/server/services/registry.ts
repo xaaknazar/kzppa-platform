@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, ne, asc, desc, eq, inArray } from "drizzle-orm";
 import { db, schema } from "@/db/client";
 import { formatBase } from "@/domain/numbering";
 import { OUTCOME_LABEL, type DecisionOutcome } from "@/domain/quorum";
@@ -76,7 +76,7 @@ export async function buildRegistry(orgId: string, opts: { caseIds?: string[]; a
   const [users, cycles, assignments, outgoings, messages, cards, docs, org] = await Promise.all([
     db.query.users.findMany({ where: eq(schema.users.organizationId, orgId) }),
     db.query.cycles.findMany({ where: inArray(schema.cycles.caseId, ids), orderBy: asc(schema.cycles.number) }),
-    db.query.assignments.findMany({ where: inArray(schema.assignments.caseId, ids), orderBy: asc(schema.assignments.createdAt) }),
+    db.query.assignments.findMany({ where: and(inArray(schema.assignments.caseId, ids), ne(schema.assignments.state, "cancelled")), orderBy: asc(schema.assignments.createdAt) }),
     db.query.outgoings.findMany({ where: inArray(schema.outgoings.caseId, ids), orderBy: asc(schema.outgoings.createdAt) }),
     db.query.messages.findMany({ where: inArray(schema.messages.caseId, ids), columns: { id: true, caseId: true, providerMessageId: true, receivedAt: true, intakeKind: true, direction: true, intakeState: true } }),
     db.query.qrCards.findMany({ where: inArray(schema.qrCards.caseId, ids) }),

@@ -1,5 +1,5 @@
 import "server-only";
-import { and, count, desc, eq, inArray, isNull, notInArray } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNull, ne, notInArray } from "drizzle-orm";
 import { db, schema } from "@/db/client";
 import type { SessionUser } from "./auth";
 import { caseIntakeCompleteness } from "./services/cases";
@@ -47,7 +47,7 @@ export async function assignmentBoard(u: SessionUser) {
   const ids = cases.map((c) => c.id);
   const [cycles, assignments, users, drafts, votes, doneCount, inboxCount] = await Promise.all([
     ids.length ? db.query.cycles.findMany({ where: inArray(schema.cycles.caseId, ids) }) : [],
-    ids.length ? db.query.assignments.findMany({ where: inArray(schema.assignments.caseId, ids), orderBy: desc(schema.assignments.createdAt) }) : [],
+    ids.length ? db.query.assignments.findMany({ where: and(inArray(schema.assignments.caseId, ids), ne(schema.assignments.state, "cancelled")), orderBy: desc(schema.assignments.createdAt) }) : [],
     db.query.users.findMany({ where: eq(schema.users.organizationId, orgId) }),
     ids.length
       ? db
@@ -122,7 +122,7 @@ export async function assignmentBoard(u: SessionUser) {
     }
     if (PRE_SEND.includes(a.state)) {
       const sending = ["approved_to_send", "sending"].includes(a.state);
-      items.push({ ...base, stage: "approve", note: sending ? "Поручение отправляется исполнителю" : "Текст поручения готов, письмо не отправлено", chairAction: !sending, href: `${href}?tab=assignments`, cta: sending ? "Открыть" : "Проверить и отправить" });
+      items.push({ ...base, stage: "approve", note: sending ? "Поручение отправляется исполнителю" : a.state === "draft_ready" ? "Текст поручения отклонён — выберите исполнителя заново или верните текст" : "Текст поручения готов, письмо не отправлено", chairAction: !sending, href, cta: sending ? "Открыть" : "Проверить и отправить" });
       continue;
     }
     if (c.state === "preparation") {

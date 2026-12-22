@@ -78,6 +78,13 @@
       "when": 1794400000006,
       "tag": "0010_archive",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1794400000007,
+      "tag": "0011_fix_patronymic",
+      "breakpoints": true
     }
   ]
 }

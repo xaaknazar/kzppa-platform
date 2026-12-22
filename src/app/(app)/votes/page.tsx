@@ -1,7 +1,8 @@
 import Link from "next/link";
-import { and, desc, eq, ne } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, ne } from "drizzle-orm";
 import { db, schema } from "@/db/client";
-import { requireUser } from "@/server/auth";
+import { isChair, requireUser } from "@/server/auth";
+import { VoteLive } from "@/components/vote-live";
 import { openVotesFor } from "@/server/queries";
 import { Badge, Empty, PageHeader, Section, fmtDate } from "@/components/ui";
 import { formatBase } from "@/domain/numbering";
@@ -23,6 +24,18 @@ export default async function VotesPage() {
     .where(and(eq(schema.votes.memberId, u.id), eq(schema.votes.organizationId, u.orgId), ne(schema.cycles.state, "voting")))
     .orderBy(desc(schema.votes.castAt))
     .limit(20);
+  // Председателю — живой ход всех открытых голосований: кто проголосовал и кто нет.
+  const running = isChair(u)
+    ? await db
+        .select({ cycle: schema.cycles, kase: schema.cases })
+        .from(schema.cycles)
+        .innerJoin(schema.cases, eq(schema.cases.id, schema.cycles.caseId))
+        .where(and(eq(schema.cycles.organizationId, u.orgId), eq(schema.cycles.state, "voting")))
+        .orderBy(asc(schema.cycles.closesAt))
+    : [];
+  const ids = running.map((r) => r.cycle.id);
+  const runVotes = ids.length ? await db.query.votes.findMany({ where: inArray(schema.votes.cycleId, ids) }) : [];
+  const runInv = ids.length ? await db.query.voteInvitations.findMany({ where: inArray(schema.voteInvitations.cycleId, ids) }) : [];
   const waiting = open.filter((v) => !v.voted).length;
 
   return (
@@ -39,7 +52,17 @@ export default async function VotesPage() {
       />
 
       <div className="space-y-6">
-        <Section title="Открытые" aside={<Badge tone={waiting ? "petrol" : "neutral"}>{open.length}</Badge>}>
+        {running.map((r) => (
+          <VoteLive
+            key={r.cycle.id}
+            title={<Link className="hover:text-petrol" href={`/cases/${r.kase.id}`}>№ {formatBase(r.kase.number)} — {r.kase.applicant}</Link>}
+            cycle={r.cycle}
+            chairId={r.kase.chairId}
+            votes={runVotes.filter((v) => v.cycleId === r.cycle.id)}
+            invitations={runInv.filter((i) => i.cycleId === r.cycle.id)}
+          />
+        ))}
+        <Section title={running.length ? "Ваш голос" : "Открытые"} aside={<Badge tone={waiting ? "petrol" : "neutral"}>{open.length}</Badge>}>
           {open.length === 0 ? (
             <p className="text-[14px] text-ink-3">Сейчас нет голосований, в которых вы участвуете.</p>
           ) : (

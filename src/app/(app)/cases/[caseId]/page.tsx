@@ -14,6 +14,7 @@ import { ASSIGNMENT_STATE_LABEL, CASE_STATE_LABEL, DOC_STATE_LABEL, INTAKE_STATE
 import { DOC_CATEGORY_LABEL, type AssignmentState, type CaseState, type DocCategory, type DocVersionState, type IntakeState, type OutgoingState, type SignSessionState } from "@/domain/types";
 import { LANG_LABEL } from "@/domain/language";
 import { OUTCOME_LABEL, type Tally } from "@/domain/quorum";
+import { VoteLive } from "@/components/vote-live";
 import { suggestAttachments } from "@/server/services/outgoing";
 import { canReturnToInbox } from "@/server/services/return-to-inbox";
 import {
@@ -181,6 +182,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                   locked={["approved_to_send", "sending"].includes(activeAssignment.state) ? "Письмо сейчас отправляется — изменить исполнителей можно через минуту, после отправки." : null}
                 />
               )}
+              {chair && cycle.state === "voting" && cycle.broadcastAt && <VoteLive cycle={cycle} chairId={kase.chairId} votes={d.votes.filter((v) => v.cycleId === cycle.id)} invitations={invRows} />}
               {sp.assignError && !activeAssignment && <Notice tone="warn" title="Обращение зарегистрировано, но поручить сразу не удалось">{sp.assignError}</Notice>}
               <NextStep {...{ d, cycle, chair, kase, executors, suggestedExecutorId, activeAssignment, drafts, t, finalVersion, card, pdf, signs, pkg, suggested, langMismatch: !!langMismatch, name, chairLink, chairSent: !!myInv?.sentAt, nextRound }} />
               <Section title="Сведения об обращении">
@@ -362,8 +364,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                 )}
               </Section>
             )}
-            {cycle.state === "voting" && <VoteProgress d={d} cycleId={cycle.id} />}
-            {cycle.state === "voting" && chair && <VoteRoster d={d} cycleId={cycle.id} inv={invRows} broadcast={!!cycle.broadcastAt} />}
+            {cycle.state === "voting" && (chair ? <VoteLive cycle={cycle} chairId={kase.chairId} votes={d.votes.filter((v) => v.cycleId === cycle.id)} invitations={invRows} /> : <VoteProgress d={d} cycleId={cycle.id} />)}
             <Section title="Проекты заключения">{drafts.length ? <DocTable items={drafts} cycles={d.cycles} /> : <p className="text-[14px] text-ink-3">Проект ещё не поступил от исполнителя.</p>}</Section>
           </div>
         )}
@@ -610,49 +611,6 @@ function VoteProgress({ d, cycleId }: { d: D; cycleId: string }) {
         <div className="h-full bg-petrol" style={{ width: `${snap.length ? (votes.length / snap.length) * 100 : 0}%` }} />
       </div>
       <p className="mt-2 text-[13px] text-ink-3">Молчание и непрочитанное письмо не считаются голосом. Итог фиксируется протоколом после закрытия голосования.</p>
-    </Section>
-  );
-}
-
-const CHOICE_LABEL: Record<string, string> = { for: "За", against: "Против", abstain: "Воздержался" };
-
-/** Ход голосования для председателя: письмо, открытие ссылки и голос каждого члена (как сводка в практике). */
-function VoteRoster({ d, cycleId, inv, broadcast }: { d: D; cycleId: string; inv: { memberId: string; sentAt: Date | null; openedAt: Date | null; deliveryState: string }[]; broadcast: boolean }) {
-  const c = d.cycles.find((x) => x.id === cycleId)!;
-  const snap = (c.eligibleSnapshot as { userId: string; fullName: string }[]) ?? [];
-  const votes = new Map(d.votes.filter((v) => v.cycleId === cycleId).map((v) => [v.memberId, v]));
-  const byMember = new Map(inv.map((r) => [r.memberId, r]));
-  const totals = { for: 0, against: 0, abstain: 0 } as Record<string, number>;
-  for (const v of votes.values()) totals[v.choice] = (totals[v.choice] ?? 0) + 1;
-  const mail = (r?: (typeof inv)[number]) => (!r ? "—" : r.sentAt ? fmtDate(r.sentAt, true) : r.deliveryState === "no_mail" ? "без рассылки" : broadcast ? "в очереди" : "после «Разослать всем»");
-  return (
-    <Section title="Голоса членов комиссии" aside={<span className="text-[13px] text-ink-2 tnum">За {totals.for} · Против {totals.against} · Возд. {totals.abstain}</span>}>
-      <div className="overflow-x-auto">
-        <table className="w-full text-[13.5px]">
-          <thead className="text-left text-[12.5px] text-ink-3">
-            <tr>
-              <th scope="col" className="py-2 pr-4 font-medium">Член комиссии</th>
-              <th scope="col" className="py-2 pr-4 font-medium">Письмо</th>
-              <th scope="col" className="py-2 pr-4 font-medium">Открыл</th>
-              <th scope="col" className="py-2 font-medium">Голос</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-line">
-            {snap.map((m) => {
-              const r = byMember.get(m.userId);
-              const v = votes.get(m.userId);
-              return (
-                <tr key={m.userId}>
-                  <td className="py-2 pr-4 text-ink">{m.fullName}</td>
-                  <td className="py-2 pr-4 text-ink-3">{mail(r)}</td>
-                  <td className="py-2 pr-4 text-ink-3">{r?.openedAt ? fmtDate(r.openedAt, true) : "—"}</td>
-                  <td className="py-2">{v ? <Badge tone={v.choice === "for" ? "ok" : v.choice === "against" ? "bad" : "neutral"}>{CHOICE_LABEL[v.choice]}</Badge> : <span className="text-ink-4">нет</span>}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
     </Section>
   );
 }

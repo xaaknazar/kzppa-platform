@@ -25,7 +25,7 @@ export function AddMaterials({ caseId, voting }: { caseId: string; voting: boole
   const router = useRouter();
   const input = useRef<HTMLInputElement>(null);
   const [files, setFiles] = useState<File[]>([]);
-  const [category, setCategory] = useState<"supplement" | "incoming_original">("supplement");
+  const [category, setCategory] = useState<"supplement" | "incoming_original" | "draft">("supplement");
   const [source, setSource] = useState("");
   const [progress, setProgress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -80,6 +80,7 @@ export function AddMaterials({ caseId, voting }: { caseId: string; voting: boole
           <Select value={category} disabled={!!progress} onChange={(e) => setCategory(e.target.value as typeof category)}>
             <option value="supplement">Дополнения</option>
             <option value="incoming_original">Исходные обращения</option>
+            <option value="draft">Проект заключения (Word)</option>
           </Select>
         </Field>
       </div>

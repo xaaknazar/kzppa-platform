@@ -1,5 +1,5 @@
 import "server-only";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { db, schema } from "@/db/client";
 import { can } from "@/domain/acl";
 import { detectLanguage } from "@/domain/language";
@@ -47,12 +47,13 @@ async function openUpload(user: SessionUser, uploadId: string) {
   return row && can(user.principal, "case.attach", { caseId: row.caseId }) ? row : null;
 }
 
-export async function finishMaterialUpload(user: SessionUser, input: { uploadId: string; category: "supplement" | "incoming_original"; source: string }) {
+export async function finishMaterialUpload(user: SessionUser, input: { uploadId: string; category: "supplement" | "incoming_original" | "draft"; source: string }) {
   const up = await openUpload(user, input.uploadId);
   if (!up) return { ok: false as const, error: "Загрузка не найдена или уже завершена" };
   const source = input.source.trim();
   if (source.length < 3) return { ok: false as const, error: "Укажите, откуда получен файл" };
-  const category = input.category === "incoming_original" ? "incoming_original" : "supplement";
+  const category = input.category === "incoming_original" || input.category === "draft" ? input.category : "supplement";
+  if (category === "draft" && !/\.(docx|pdf)$/i.test(up.filename)) return { ok: false as const, error: "Проект заключения нужен в формате Word (DOCX) или PDF" };
   let blob;
   try {
     blob = await finishParts(user.orgId, prefixOf(up.organizationId, up.id), up.parts, MATERIAL_PART_BYTES, up.size, materialMime(up.filename)!);
@@ -62,6 +63,8 @@ export async function finishMaterialUpload(user: SessionUser, input: { uploadId:
   }
   return runCommand({ name: "material.add", user, idempotencyKey: `material:${up.id}`, permission: { action: "case.attach", caseId: up.caseId } }, async ({ tx, actor, orgId }) => {
     const kase = (await tx.query.cases.findFirst({ where: eq(schema.cases.id, up.caseId) }))!;
+    const cycle = kase.currentCycleId ? await tx.query.cycles.findFirst({ where: eq(schema.cycles.id, kase.currentCycleId) }) : null;
+    if (category === "draft" && !["preparation", "preapproved"].includes(cycle?.state ?? "")) throw new CommandError("Проект можно приложить только до открытия голосования");
     const [dup] = await tx
       .select({ id: schema.documentVersions.id })
       .from(schema.documentVersions)
@@ -76,9 +79,15 @@ export async function finishMaterialUpload(user: SessionUser, input: { uploadId:
       .returning();
     const [ver] = await tx
       .insert(schema.documentVersions)
-      .values({ organizationId: orgId, documentId: doc.id, version: 1, state: "approved", blobId: blob.id, sha256: blob.sha256, size: blob.size, format: ext === "doc" ? "docx" : ext, filename: up.filename, authorId: user.id })
+      .values({ organizationId: orgId, documentId: doc.id, version: 1, state: category === "draft" ? "working" : "approved", blobId: blob.id, sha256: blob.sha256, size: blob.size, format: ext === "doc" ? "docx" : ext, filename: up.filename, authorId: user.id })
       .returning();
     await tx.update(schema.materialUploads).set({ finishedAt: new Date(), versionId: ver.id }).where(eq(schema.materialUploads.id, up.id));
+    if (category === "draft") {
+      // Как при поступлении проекта от исполнителя по почте: поручение выполнено, дело — на проверке председателя.
+      const asg = await tx.query.assignments.findFirst({ where: and(eq(schema.assignments.caseId, kase.id), inArray(schema.assignments.state, ["sent", "receipt_confirmed", "in_work", "on_rework"])), orderBy: desc(schema.assignments.createdAt) });
+      if (asg) await tx.update(schema.assignments).set({ state: "draft_submitted", version: asg.version + 1 }).where(eq(schema.assignments.id, asg.id));
+      if (kase.state === "assigned") await tx.update(schema.cases).set({ state: "in_progress", updatedAt: new Date() }).where(eq(schema.cases.id, kase.id));
+    }
     await audit(tx, { orgId, actor, action: "material.add", objectType: "document_version", objectId: ver.id, caseId: kase.id, basis: source, after: { filename: up.filename, size: blob.size, sha256: blob.sha256, category } });
     return { versionId: ver.id };
   });

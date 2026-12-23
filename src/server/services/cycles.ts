@@ -315,7 +315,6 @@ async function closeVotingTx(tx: Tx, actor: Actor, orgId: string, cycleId: strin
     const name = new Map(snap.map((s) => [s.userId, s.fullName]));
     const org = await tx.query.organizations.findFirst({ where: eq(schema.organizations.id, orgId) });
     const team = await caseExecutors(tx, kase);
-    const exec = team[0] ?? null;
     const chair = kase.chairId ? await tx.query.users.findFirst({ where: eq(schema.users.id, kase.chairId) }) : null;
     const draft = await tx.query.documentVersions.findFirst({ where: eq(schema.documentVersions.id, cycle.draftVersionId!) });
     const closedAt = new Date();

@@ -23,6 +23,8 @@ export interface PublicQrCard {
   conclusionNumber: string;
   conclusionDate: string;
   executorFullName: string;
+  /** Когда уточнены сведения карточки (манифест остаётся прежним). */
+  correctedAt: string | null;
   chairFullName: string;
   approvedAt: string | null;
   signature: { state: SignatureCardState; label: string; labelKk: string; checkedAt: string | null; testOnly: boolean };
@@ -56,7 +58,7 @@ interface StoredStatus {
 
 const LABELS: Record<SignatureCardState, { ru: string; kk: string }> = {
   verified: { ru: "ЭЦП проверена", kk: "ЭЦҚ тексерілді" },
-  chair_approved: { ru: "Утверждено председателем Комиссии (без ЭЦП)", kk: "Комиссия төрағасы бекітті (ЭЦҚ-сыз)" },
+  chair_approved: { ru: "Утверждено председателем Комиссии", kk: "Комиссия төрағасы бекітті" },
   pending: { ru: "Подпись ещё не подтверждена", kk: "Қолтаңба әлі расталмаған" },
   unavailable: { ru: "Проверка недоступна", kk: "Тексеру қолжетімсіз" },
 };
@@ -97,6 +99,7 @@ export async function getPublicQrCard(token: string): Promise<PublicQrCard | nul
   if (!card) return null;
   const org = await db.query.organizations.findFirst({ where: eq(schema.organizations.id, card.organizationId) });
   const m = card.manifest as QrManifest;
+  const fix = card.corrections as { executorFullName?: string; at?: string } | null;
   const v = m.vote ?? ({} as QrManifest["vote"]);
   const outcome = v.outcome as DecisionOutcome;
   const manifestHash = card.manifestHash;
@@ -107,7 +110,8 @@ export async function getPublicQrCard(token: string): Promise<PublicQrCard | nul
     caseNumber: m.caseNumber,
     conclusionNumber: m.conclusionNumber,
     conclusionDate: m.conclusionDate,
-    executorFullName: m.executorFullName,
+    executorFullName: fix?.executorFullName ?? m.executorFullName,
+    correctedAt: fix?.at ?? null,
     chairFullName: m.chairFullName,
     approvedAt: m.approvedAt ?? null,
     signature: signatureView(card.signatureStatus as StoredStatus | null),

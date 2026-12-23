@@ -23,6 +23,7 @@ interface PublicQrCard {
   conclusionNumber: string;
   conclusionDate: string;
   executorFullName: string;
+  correctedAt?: string | null;
   chairFullName: string;
   approvedAt: string | Date | null;
   signature: { state: string; label?: string | null; checkedAt?: string | Date | null };
@@ -48,7 +49,7 @@ type SigTone = "ok" | "warn" | "neutral";
 function signatureStatus(state: string): { tone: SigTone; ru: string; kk: string } {
   const s = state.toLowerCase();
   if (["verified", "valid", "ok", "signed_verified"].includes(s)) return { tone: "ok", ru: "ЭЦП проверена", kk: "ЭЦҚ тексерілді" };
-  if (s === "chair_approved") return { tone: "ok", ru: "Утверждено председателем Комиссии (без ЭЦП)", kk: "Комиссия төрағасы бекітті (ЭЦҚ-сыз)" };
+  if (s === "chair_approved") return { tone: "ok", ru: "Утверждено председателем Комиссии", kk: "Комиссия төрағасы бекітті" };
   if (["unavailable", "check_unavailable", "error", "unknown", "needs_reconcile"].includes(s)) return { tone: "neutral", ru: "Проверка недоступна", kk: "Тексеру қолжетімсіз" };
   return { tone: "warn", ru: "Подпись ещё не подтверждена", kk: "Қолтаңба әлі расталмаған" };
 }
@@ -187,6 +188,7 @@ export default async function QrCardPage({ params, searchParams }: { params: Pro
               </div>
             )}
           </dl>
+          {card.correctedAt && <p className="mt-3 text-[12.5px] text-ink-3">Сведения об исполнителе уточнены {fmtDate(card.correctedAt)}.</p>}
           <p className="mt-4 text-[12.5px] leading-relaxed text-ink-3">
             Карточка подтверждает сведения только об этой версии заключения. Сравните SHA-256 полученного файла с указанным здесь: если значения различаются, это другой документ.
           </p>

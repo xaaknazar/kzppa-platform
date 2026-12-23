@@ -203,7 +203,8 @@ async function createAssignmentTx(tx: Tx, { user, actor, orgId }: { user: Sessio
     await setState(tx, a, "draft_ready", { letterSubject: built.letter.subject, letterText: built.letter.text, letterHtml: built.letter.html, letterHash: built.hash, materialVersionIds: built.materialVersionIds });
     await setState(tx, a, "text_on_approval");
 
-    if (input.kind !== "finalization" && kase.state !== "assigned") {
+    if (input.kind !== "finalization") {
+      // Исполнитель дела обновляется и при замене в уже порученном деле: из него берутся протокол и карточка QR.
       if (["registered", "resumed"].includes(kase.state)) {
         assertTransition(CASE, "case", kase.state as never, "assigned");
         await tx.update(schema.cases).set({ state: "assigned", executorId: exec.id, version: kase.version + 1, updatedAt: new Date() }).where(eq(schema.cases.id, kase.id));

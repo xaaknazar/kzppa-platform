@@ -25,6 +25,6 @@ export function isChairApproved(signatureStatus: unknown): boolean {
 }
 
 export const CHAIR_APPROVED_LABEL = {
-  ru: "Утверждено председателем Комиссии (без ЭЦП)",
-  kk: "Комиссия төрағасы бекітті (ЭЦҚ-сыз)",
+  ru: "Утверждено председателем Комиссии",
+  kk: "Комиссия төрағасы бекітті",
 } as const;

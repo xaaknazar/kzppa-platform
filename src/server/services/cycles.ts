@@ -34,6 +34,14 @@ async function loadCycle(tx: Tx, cycleId: string, orgId: string) {
   return { cycle: c, kase: k! };
 }
 
+/** Исполнители дела по действующему поручению (ответственный первым); без поручения — исполнитель из карточки дела. */
+async function caseExecutors(tx: Tx, kase: { id: string; executorId: string | null }) {
+  const asg = await tx.query.assignments.findFirst({ where: and(eq(schema.assignments.caseId, kase.id), eq(schema.assignments.kind, "initial"), ne(schema.assignments.state, "cancelled")), orderBy: desc(schema.assignments.createdAt) });
+  const ids = asg ? [asg.executorId, ...((asg.coExecutorIds as string[] | null) ?? []).filter((x) => x !== asg.executorId)] : kase.executorId ? [kase.executorId] : [];
+  const rows = ids.length ? await tx.query.users.findMany({ where: inArray(schema.users.id, ids) }) : [];
+  return ids.map((id) => rows.find((u) => u.id === id)).filter((x): x is NonNullable<typeof x> => !!x);
+}
+
 async function setVersionState(tx: Tx, versionId: string, to: DocVersionState) {
   const v = await tx.query.documentVersions.findFirst({ where: eq(schema.documentVersions.id, versionId) });
   if (!v) throw new CommandError("Версия документа не найдена");
@@ -306,7 +314,8 @@ async function closeVotingTx(tx: Tx, actor: Actor, orgId: string, cycleId: strin
     });
     const name = new Map(snap.map((s) => [s.userId, s.fullName]));
     const org = await tx.query.organizations.findFirst({ where: eq(schema.organizations.id, orgId) });
-    const exec = kase.executorId ? await tx.query.users.findFirst({ where: eq(schema.users.id, kase.executorId) }) : null;
+    const team = await caseExecutors(tx, kase);
+    const exec = team[0] ?? null;
     const chair = kase.chairId ? await tx.query.users.findFirst({ where: eq(schema.users.id, kase.chairId) }) : null;
     const draft = await tx.query.documentVersions.findFirst({ where: eq(schema.documentVersions.id, cycle.draftVersionId!) });
     const closedAt = new Date();
@@ -316,7 +325,7 @@ async function closeVotingTx(tx: Tx, actor: Actor, orgId: string, cycleId: strin
       caseNumber: formatBase(kase.number),
       cycleNumber: cycle.number,
       applicant: kase.applicant,
-      executorFullName: exec?.fullName ?? "—",
+      executorFullName: team.map((u) => u.fullName).join(", ") || "—",
       chairFullName: chair?.fullName ?? "—",
       draftVersionLabel: `${draft?.filename ?? "проект"} (версия ${draft?.version ?? "?"})`,
       draftSha256: draft?.sha256 ?? "",
@@ -467,7 +476,8 @@ export async function prepareSignablePdf(user: SessionUser, input: { cycleId: st
     if (!source?.blobId) throw new CommandError("Файл окончательной редакции не найден");
     const fmt = (source.format ?? "").toLowerCase();
     if (fmt !== "pdf" && fmt !== "docx") throw new CommandError("Для подготовки PDF нужен файл Word (DOCX) или PDF");
-    const exec = kase.executorId ? await tx.query.users.findFirst({ where: eq(schema.users.id, kase.executorId) }) : null;
+    const team = await caseExecutors(tx, kase);
+    const exec = team[0] ?? null;
     const chair = await tx.query.users.findFirst({ where: eq(schema.users.id, cycle.approvedBy!) });
     const t = effectiveTally(cycle)!;
     // Режим без ЭЦП: утверждение председателем в платформе делает заключение окончательным.
@@ -490,7 +500,7 @@ export async function prepareSignablePdf(user: SessionUser, input: { cycleId: st
       conclusionNumber: cycle.conclusionNumber!,
       conclusionDate: cycle.conclusionDate!,
       applicant: kase.applicant,
-      executorFullName: exec?.fullName ?? "—",
+      executorFullName: team.map((u) => u.fullName).join(", ") || "—",
       chairFullName: chair?.fullName ?? "—",
       approvedAt: cycle.approvedAt.toISOString(),
       protocolHash: cycle.protocolHash ?? "",
@@ -507,10 +517,7 @@ export async function prepareSignablePdf(user: SessionUser, input: { cycleId: st
     let tpl: { sub: string[]; issues: string[]; docxWithQr: Uint8Array } | null = null;
     let pdfSource: { bytes: Uint8Array; format: "pdf" | "docx"; filename: string } = { bytes: src.bytes, format: fmt as "pdf" | "docx", filename: source.filename ?? "conclusion" };
     // Коллективное поручение: подписи всех исполнителей, если их нет в проекте.
-    const lastAsg = await tx.query.assignments.findFirst({ where: and(eq(schema.assignments.caseId, kase.id), eq(schema.assignments.kind, "initial"), ne(schema.assignments.state, "cancelled")), orderBy: desc(schema.assignments.createdAt) });
-    const teamIds = lastAsg ? [lastAsg.executorId, ...((lastAsg.coExecutorIds as string[] | null) ?? [])] : [];
-    const teamRows = teamIds.length ? await tx.query.users.findMany({ where: inArray(schema.users.id, teamIds) }) : [];
-    const teamNames = teamIds.map((id) => teamRows.find((u) => u.id === id)?.fullName).filter((x): x is string => !!x);
+    const teamNames = team.map((u) => u.fullName);
     if (fmt === "docx") {
       const base = { source: src.bytes, lang, number: cycle.conclusionNumber!, approvedDate: cycle.conclusionDate!, chairFullName: chair?.fullName ?? "", applicant: kase.applicant, executorFullName: exec?.fullName ?? null, executorFullNames: teamNames, supplementary: cycle.supplementary } as const;
       try {

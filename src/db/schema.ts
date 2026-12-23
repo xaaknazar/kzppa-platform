@@ -485,6 +485,7 @@ export const qrCards = pgTable(
     manifest: jsonb("manifest").notNull(),
     manifestHash: text("manifest_hash").notNull(),
     pdfSha256: text("pdf_sha256"),
+    corrections: jsonb("corrections"), // QrCorrection: уточнение сведений; манифест и QR не меняются
     signatureStatus: jsonb("signature_status"),
     statusHistory: jsonb("status_history").notNull().default([]),
     createdAt: created(),

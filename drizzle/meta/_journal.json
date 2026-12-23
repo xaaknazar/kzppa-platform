@@ -85,6 +85,13 @@
       "when": 1794400000007,
       "tag": "0011_fix_patronymic",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1794400000008,
+      "tag": "0012_quorum_and_materials",
+      "breakpoints": true
     }
   ]
 }

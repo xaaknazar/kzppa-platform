@@ -217,12 +217,28 @@ export const blobs = pgTable(
     size: bigint("size", { mode: "number" }).notNull(),
     mimeType: text("mime_type"),
     storageKey: text("storage_key").notNull(), // без ПДн в имени (STORE-04)
+    parts: integer("parts"), // большой файл хранится частями: storage_key/0 … storage_key/N-1
+    partSize: integer("part_size"),
     verifiedAt: ts("verified_at"),
     legalHold: boolean("legal_hold").notNull().default(false),
     createdAt: created(),
   },
   (t) => [uniqueIndex("blobs_org_sha").on(t.organizationId, t.sha256)],
 );
+
+/** Загрузка файла в дело частями (аудио, видео, большие тома). */
+export const materialUploads = pgTable("material_uploads", {
+  id: id(),
+  organizationId: orgId(),
+  caseId: uuid("case_id").notNull(),
+  userId: uuid("user_id").notNull(),
+  filename: text("filename").notNull(),
+  size: bigint("size", { mode: "number" }).notNull(),
+  parts: integer("parts").notNull(),
+  finishedAt: ts("finished_at"),
+  versionId: uuid("version_id"),
+  createdAt: created(),
+});
 
 /* DATA-05 */
 export const attachments = pgTable(
@@ -264,6 +280,7 @@ export const documents = pgTable(
     lang: text("lang"),
     confidential: boolean("confidential").notNull().default(true),
     area: text("area").notNull().default("root"), // root | executor_workspace | discussion | signed
+    sourceNote: text("source_note"), // откуда получен файл, приложенный вручную
     createdAt: created(),
   },
   (t) => [index("documents_case").on(t.caseId)],
@@ -341,6 +358,7 @@ export const cycles = pgTable(
     closedAt: ts("closed_at"),
     earlyCloseBasis: text("early_close_basis"),
     tally: jsonb("tally"),
+    tallyCorrection: jsonb("tally_correction"), // TallyCorrection: уточнение расчёта кворума; протокол не меняется
     protocolVersionId: uuid("protocol_version_id"),
     protocolHash: text("protocol_hash"),
     finalRoute: text("final_route"), // as_is | rework

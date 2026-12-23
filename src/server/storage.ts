@@ -1,9 +1,11 @@
 import "server-only";
 import { and, eq } from "drizzle-orm";
+import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { db, schema, type Tx } from "@/db/client";
 import { sha256Hex } from "@/domain/hash";
+import { parseRange } from "@/domain/materials";
 import { env } from "./env";
 
 /**
@@ -126,11 +128,18 @@ export async function putImmutable(
   return { id: row.id, sha256: sha, size: row.size, mimeType: row.mimeType };
 }
 
+async function blobBytes(row: { storageKey: string; parts: number | null }): Promise<Uint8Array> {
+  if (!row.parts) return backend().get(row.storageKey);
+  const all: Uint8Array[] = [];
+  for (let n = 0; n < row.parts; n++) all.push(await backend().get(`${row.storageKey}/${n}`));
+  return new Uint8Array(Buffer.concat(all));
+}
+
 /** tx — если вызывается внутри транзакции: чтение через то же соединение (иначе взаимоблокировка пула). */
 export async function readBlob(blobId: string, tx?: Tx): Promise<{ bytes: Uint8Array; mimeType: string | null; sha256: string }> {
   const row = await (tx ?? db).query.blobs.findFirst({ where: eq(schema.blobs.id, blobId) });
   if (!row) throw new Error("Объект не найден");
-  const bytes = await backend().get(row.storageKey);
+  const bytes = await blobBytes(row);
   return { bytes, mimeType: row.mimeType, sha256: row.sha256 };
 }
 
@@ -139,9 +148,82 @@ export async function verifyBlob(blobId: string): Promise<"ok" | "missing" | "mo
   const row = await db.query.blobs.findFirst({ where: eq(schema.blobs.id, blobId) });
   if (!row) return "missing";
   try {
-    const bytes = await backend().get(row.storageKey);
+    const bytes = await blobBytes(row);
     return (await sha256Hex(bytes)) === row.sha256 ? "ok" : "modified";
   } catch {
     return "missing";
   }
+}
+
+/* ───────── Большие файлы: хранение и выдача частями ───────── */
+
+export const partKey = (prefix: string, n: number) => `${prefix}/${n}`;
+
+export async function putPart(prefix: string, n: number, bytes: Uint8Array): Promise<void> {
+  await backend().put(partKey(prefix, n), bytes, "application/octet-stream");
+}
+
+/** Собрать загруженные части в один неизменяемый объект: перечитать, сверить размер, посчитать SHA-256. */
+export async function finishParts(orgId: string, prefix: string, parts: number, partSize: number, size: number, mimeType: string): Promise<StoredBlob> {
+  const h = createHash("sha256");
+  let total = 0;
+  for (let n = 0; n < parts; n++) {
+    const b = await backend().get(partKey(prefix, n));
+    if (b.byteLength !== Math.min(partSize, size - n * partSize)) throw new Error(`Часть ${n + 1} загружена не полностью`);
+    h.update(b);
+    total += b.byteLength;
+  }
+  if (total !== size) throw new Error("Размер файла не совпал с заявленным");
+  const sha = h.digest("hex");
+  const where = and(eq(schema.blobs.organizationId, orgId), eq(schema.blobs.sha256, sha));
+  await db.insert(schema.blobs).values({ organizationId: orgId, sha256: sha, size, mimeType, storageKey: prefix, parts, partSize, verifiedAt: new Date() }).onConflictDoNothing();
+  const row = (await db.query.blobs.findFirst({ where }))!;
+  return { id: row.id, sha256: sha, size: row.size, mimeType: row.mimeType };
+}
+
+/**
+ * Ответ с файлом. Всегда потоком: обычный ответ функции Vercel ограничен 4,5 МБ.
+ * Range нужен браузеру для перемотки аудио и видео.
+ */
+export async function fileResponse(req: Request, blobId: string, sha256: string | null, filename: string, extra: Record<string, string> = {}): Promise<Response> {
+  const row = await db.query.blobs.findFirst({ where: eq(schema.blobs.id, blobId) });
+  if (!row) return new Response("Не найдено", { status: 404 });
+  const broken = () => new Response("Целостность файла нарушена: хеш не совпал. Обратитесь к администратору.", { status: 409 });
+  if (row.sha256 !== sha256) return broken();
+  let whole: Uint8Array | null = null;
+  if (!row.parts) {
+    whole = await backend().get(row.storageKey);
+    if ((await sha256Hex(whole)) !== row.sha256) return broken();
+  }
+  const size = whole ? whole.byteLength : row.size;
+  const inline = new URL(req.url).searchParams.get("inline") === "1";
+  const headers: Record<string, string> = {
+    "content-type": row.mimeType ?? "application/octet-stream",
+    "content-disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(filename)}`,
+    "cache-control": "private, no-store",
+    "x-content-type-options": "nosniff",
+    "accept-ranges": "bytes",
+    ...extra,
+  };
+  const r = parseRange(req.headers.get("range"), size);
+  if (r === "bad") return new Response(null, { status: 416, headers: { "content-range": `bytes */${size}` } });
+  const start = r?.start ?? 0;
+  const end = r?.end ?? size - 1;
+  const step = row.parts ? row.partSize! : 1024 * 1024;
+  let pos = start;
+  const body = new ReadableStream<Uint8Array>({
+    async pull(c) {
+      if (pos > end) return c.close();
+      const n = Math.floor(pos / step);
+      const base = n * step;
+      const chunk = whole ? whole.subarray(base, base + step) : await backend().get(partKey(row.storageKey, n));
+      const out = chunk.subarray(pos - base, Math.min(end - base + 1, chunk.byteLength));
+      if (!out.byteLength) return c.error(new Error("Часть файла недоступна"));
+      pos += out.byteLength;
+      c.enqueue(out);
+    },
+  });
+  headers["content-length"] = String(end - start + 1);
+  if (r) headers["content-range"] = `bytes ${start}-${end}/${size}`;
+  return new Response(body, { status: r ? 206 : 200, headers });
 }

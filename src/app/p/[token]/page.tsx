@@ -1,3 +1,4 @@
+import { opensInline } from "@/domain/materials";
 import type { Metadata } from "next";
 import { Emblem } from "@/components/shell";
 import { formatBase } from "@/domain/numbering";
@@ -97,7 +98,7 @@ export default async function TokenVotePage({ params }: { params: Promise<{ toke
                     <ul className="divide-y divide-line border-t border-line text-[14px]">
                       {materials.map((m) => (
                         <li key={m.v.id}>
-                          <a className="block px-4 py-2.5 text-petrol hover:underline" href={file(m.v.id, m.v.format === "pdf")} target="_blank" rel="noopener noreferrer">
+                          <a className="block px-4 py-2.5 text-petrol hover:underline" href={file(m.v.id, opensInline(m.v.filename))} target="_blank" rel="noopener noreferrer">
                             {m.v.filename ?? m.d.title}
                           </a>
                         </li>

@@ -2,7 +2,7 @@ import "server-only";
 import { and, ne, asc, desc, eq, gt, inArray } from "drizzle-orm";
 import { db, schema } from "@/db/client";
 import { formatBase } from "@/domain/numbering";
-import { OUTCOME_LABEL, type DecisionOutcome } from "@/domain/quorum";
+import { effectiveTally, OUTCOME_LABEL, type DecisionOutcome } from "@/domain/quorum";
 import { ASSIGNMENT_STATE_LABEL, CASE_STATE_LABEL, OUTGOING_STATE_LABEL } from "@/domain/states";
 import type { AssignmentState, CaseState, OutgoingState } from "@/domain/types";
 
@@ -101,7 +101,7 @@ export async function buildRegistry(orgId: string, opts: { caseIds?: string[]; a
     const cyclesDrafts = docs.filter((x) => x.caseId === c.id).filter((x) => !cyc || x.cycleId === cyc.id || x.cycleId === null);
     const firstDraft = cyclesDrafts.sort((a, b) => +a.createdAt - +b.createdAt)[0];
     const card = cards.find((k) => k.cycleId === cyc?.id);
-    const t = cyc?.tally as { composition: number; participated: number; for: number; against: number; abstain: number; notParticipated: number; quorumReached: boolean; outcome: DecisionOutcome } | null;
+    const t = effectiveTally(cyc) as { composition: number; participated: number; for: number; against: number; abstain: number; notParticipated: number; quorumReached: boolean; outcome: DecisionOutcome } | null;
     const sentAt = pkg?.state === "sent" ? pkg.sentAt : null; // M и Z — из одного события
     const deadline = initial?.extendedUntil ?? initial?.deadline ?? null;
     const overdue = !!deadline && !["sent", "closed", "approved"].includes(c.state) && new Date(`${deadline}T23:59:59+05:00`).getTime() < Date.now();

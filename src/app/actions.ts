@@ -5,6 +5,7 @@ import { after } from "next/server";
 import { requireUser } from "@/server/auth";
 import * as cases from "@/server/services/cases";
 import * as asg from "@/server/services/assignments";
+import * as mat from "@/server/services/materials";
 import * as cyc from "@/server/services/cycles";
 import * as out from "@/server/services/outgoing";
 import type { Lang, VoteChoice } from "@/domain/types";
@@ -117,6 +118,20 @@ export async function extendDeadlineAction(input: { assignmentId: string; until:
 export async function preapproveAction(input: Parameters<typeof cyc.preapproveDraft>[1] & { caseId: string }) {
   const u = await requireUser();
   return done(await cyc.preapproveDraft(u, input), `/cases/${input.caseId}`);
+}
+
+export async function startMaterialAction(input: Parameters<typeof mat.startMaterialUpload>[1]) {
+  const r = await mat.startMaterialUpload(await requireUser(), input);
+  return r.ok ? { ok: true as const, data: r.data } : { ok: false as const, error: r.error };
+}
+
+export async function finishMaterialAction(input: Parameters<typeof mat.finishMaterialUpload>[1] & { caseId: string }) {
+  return done(await mat.finishMaterialUpload(await requireUser(), input), `/cases/${input.caseId}`);
+}
+
+export async function correctQuorumAction(input: Parameters<typeof cyc.correctQuorum>[1] & { caseId: string }) {
+  const u = await requireUser();
+  return done(await cyc.correctQuorum(u, input), `/cases/${input.caseId}`, "/votes", "/registry");
 }
 
 export async function openVotingAction(input: Parameters<typeof cyc.openVoting>[1] & { caseId: string }) {

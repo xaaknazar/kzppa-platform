@@ -21,6 +21,7 @@ import {
   rejectPackageAction,
   resolveUnknownSendAction,
   startNewRoundAction,
+  correctQuorumAction,
   resubmitAssignmentAction,
   sendPackagePreviewAction,
   updateCaseFieldsAction,
@@ -463,6 +464,25 @@ export function BroadcastPanel({ caseId, cycleId, version, chairLink, chairSent 
       <div className="mt-4">
         <Button variant="seal" disabled={pending} onClick={() => run(() => broadcastVotingAction({ caseId, cycleId, hours: Number(hours) || 24, expectedVersion: version }))}>
           {pending ? "Рассылаем…" : "Разослать всем"}
+        </Button>
+      </div>
+    </Section>
+  );
+}
+
+export function CorrectQuorumPanel({ caseId, cycleId, version }: { caseId: string; cycleId: string; version: number }) {
+  const { pending, error, run } = useAction();
+  const [basis, setBasis] = useState("п. 20 Положения о Комиссии (утв. 19.02.2022): порог кворума пересчитан для фактического состава голосования");
+  return (
+    <Section title="Кворум посчитан по порогу для другого состава">
+      <p className="text-[13.5px] text-ink-2">
+        Голоса учтены верно, но порог был задан для другого числа членов комиссии, поэтому протокол показал «Решение не определено». Платформа пересчитает кворум по тем же голосам и приложит к протоколу отдельное уточнение. Протокол и голоса не изменятся.
+      </p>
+      <div className="mt-3"><Field label="Основание"><Textarea rows={2} value={basis} onChange={(e) => setBasis(e.target.value)} /></Field></div>
+      <Err error={error} />
+      <div className="mt-4">
+        <Button variant="seal" disabled={pending || basis.trim().length < 10} onClick={() => run(() => correctQuorumAction({ caseId, cycleId, basis, expectedVersion: version }))}>
+          {pending ? "Оформляем…" : "Уточнить кворум"}
         </Button>
       </div>
     </Section>

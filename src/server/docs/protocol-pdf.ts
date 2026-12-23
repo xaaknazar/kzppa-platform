@@ -241,3 +241,61 @@ export async function buildProtocolPdf(input: ProtocolInput): Promise<Uint8Array
   ts.numberPages(9);
   return ts.save();
 }
+
+export interface QuorumCorrectionInput {
+  commissionName: string;
+  caseNumber: string;
+  cycleNumber: number;
+  applicant: string;
+  chairFullName: string;
+  protocolHash: string;
+  closedAt: Date;
+  at: Date;
+  basis: string;
+  oldProblem: string;
+  tally: Tally;
+}
+
+/** Акт об уточнении расчёта кворума. Прилагается к протоколу, сам протокол остаётся прежним. */
+export async function buildQuorumCorrectionPdf(i: QuorumCorrectionInput): Promise<Uint8Array> {
+  const t = i.tally;
+  const ts = await Typesetter.create({
+    lang: "ru",
+    title: `Уточнение расчёта кворума — дело №${i.caseNumber}, цикл ${i.cycleNumber}`,
+    margins: { top: 20 * MM, right: 15 * MM, bottom: 20 * MM, left: 25 * MM },
+    baseSize: 11.5,
+    lineHeight: 1.2,
+    fixedDate: i.at,
+  });
+  ts.paragraph([{ text: i.commissionName }], { align: "center", size: 11, spaceAfter: 10 });
+  ts.paragraph([{ text: "УТОЧНЕНИЕ РАСЧЁТА КВОРУМА", bold: true, size: 15 }], { align: "center" });
+  ts.paragraph([{ text: `к протоколу электронного голосования, дело №${i.caseNumber}, цикл ${i.cycleNumber}` }], { align: "center", spaceAfter: 12 });
+  const kv = (k: string, v: string, o: { sans?: boolean; bold?: boolean } = {}): TableCell[] => [cell(k, { shade: true }), cell(v, { ...o, size: o.sans ? 9.5 : undefined })];
+  ts.table(
+    [
+      kv("Заявитель", i.applicant),
+      kv("Голосование закрыто", fmtDateTime(i.closedAt)),
+      kv("SHA-256 протокола", i.protocolHash, { sans: true }),
+      kv("Причина уточнения", i.oldProblem),
+      kv("Основание", i.basis),
+    ],
+    { colWidths: [34, 66], size: 11 },
+  );
+  ts.paragraph([{ text: "Расчёт по тем же голосам", bold: true }], { spaceBefore: 12, spaceAfter: 4, keepWithNext: true });
+  ts.table(
+    [
+      kv("Состав с правом голоса", String(t.composition)),
+      kv("Участвовали", `${t.participated} (за ${t.for}, против ${t.against}, воздержались ${t.abstain})`),
+      kv("Не участвовали", String(t.notParticipated)),
+      kv("Правило кворума", t.quorumRuleText),
+      kv("Кворум", t.quorumReached ? `Достигнут: ${t.participated} при необходимых ${t.quorumRequired}` : `Не достигнут: ${t.participated} при необходимых ${t.quorumRequired}`),
+      kv("Правило решения", t.decisionRuleText),
+      kv("Решение", OUTCOME_LABEL[t.outcome], { bold: true }),
+    ],
+    { colWidths: [34, 66], size: 11 },
+  );
+  ts.paragraph([{ text: "Протокол, поимённые голоса и состав голосования не изменялись. Уточнение прилагается к протоколу." }], { spaceBefore: 12, spaceAfter: 10 });
+  ts.paragraph([{ text: `Оформил в платформе: Председатель Комиссии ${i.chairFullName}, ${fmtDateTime(i.at)}` }]);
+  ts.numberPages(9);
+  return ts.save();
+}

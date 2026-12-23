@@ -1,3 +1,5 @@
+import { AddMaterials } from "./materials-form";
+import { hasCloudLinks, mediaKind, opensInline } from "@/domain/materials";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireUser, isChair } from "@/server/auth";
@@ -13,7 +15,7 @@ import { formatBase } from "@/domain/numbering";
 import { ASSIGNMENT_STATE_LABEL, CASE_STATE_LABEL, DOC_STATE_LABEL, INTAKE_STATE_LABEL, OUTGOING_STATE_LABEL, SIGN_STATE_LABEL } from "@/domain/states";
 import { DOC_CATEGORY_LABEL, type AssignmentState, type CaseState, type DocCategory, type DocVersionState, type IntakeState, type OutgoingState, type SignSessionState } from "@/domain/types";
 import { LANG_LABEL } from "@/domain/language";
-import { OUTCOME_LABEL, type Tally } from "@/domain/quorum";
+import { effectiveTally, needsQuorumCorrection, OUTCOME_LABEL, type Tally, type TallyCorrection } from "@/domain/quorum";
 import { VoteLive } from "@/components/vote-live";
 import { suggestAttachments } from "@/server/services/outgoing";
 import { canReturnToInbox } from "@/server/services/return-to-inbox";
@@ -27,6 +29,7 @@ import {
   BroadcastPanel,
   ClosePanel,
   NewRoundPanel,
+  CorrectQuorumPanel,
   FinalRoutePanel,
   ApproveFinalPanel,
   OpenVotingForm,
@@ -103,7 +106,8 @@ export default async function CasePage({ params, searchParams }: { params: Promi
   const pkg = [...d.outgoings].reverse().find((o) => o.kind === "rka_package" && o.cycleId === cycle.id);
   const cycleAssignments = d.assignments.filter((a) => a.cycleId === cycle.id || (!!cycle.roundOf && a.cycleId === cycle.roundOf) || d.cycles.length === 1);
   const activeAssignment = [...cycleAssignments].reverse()[0];
-  const t = cycle.tally as Tally | null;
+  const t = effectiveTally(cycle);
+  const correction = cycle.tallyCorrection as TallyCorrection | null;
   const finalVersion = cycle.finalVersionId ? d.documents.find((x) => x.v.id === cycle.finalVersionId) : undefined;
   const suggested = pkg || !pdf ? [] : await suggestAttachments(kase.id, cycle.id);
   const returnCheck = isChair(u) && ["registered", "assigned"].includes(kase.state) ? await canReturnToInbox(kase.id) : { ok: false as const };
@@ -223,6 +227,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
 
         {tab === "materials" && (
           <div className="space-y-6">
+            {can(u.principal, "case.attach", { caseId: kase.id }) && <AddMaterials caseId={kase.id} voting={cycle.state === "voting"} />}
             {(Object.keys(DOC_CATEGORY_LABEL) as DocCategory[]).map((cat) => {
               const items = d.documents.filter((x) => x.d.category === cat);
               if (!items.length) return null;
@@ -232,7 +237,7 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                 </Section>
               );
             })}
-            {d.documents.length === 0 && <Empty title="Материалов пока нет">Документы появятся после приобщения писем и их вложений.</Empty>}
+            {d.documents.length === 0 && <Empty title="Материалов пока нет">Документы появятся после приобщения писем. Файл не из почты комиссии приложите формой выше.</Empty>}
           </div>
         )}
 
@@ -257,6 +262,9 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                         <Badge>{INTAKE_STATE_LABEL[m.intakeState as IntakeState]}</Badge>
                       </div>
                     </div>
+                    {m.direction === "in" && hasCloudLinks(m.bodyText) && (
+                      <p className="mt-2 text-[13px] text-warn">В письме есть ссылки на файлы в облаке. Почта их не прикладывает: скачайте и добавьте на вкладке «Материалы».</p>
+                    )}
                     {m.bodyText && (
                       <details className="mt-2">
                         <summary className="cursor-pointer text-[13px] text-petrol">Показать письмо целиком</summary>
@@ -355,6 +363,12 @@ export default async function CasePage({ params, searchParams }: { params: Promi
                 <p className="mt-4 text-[13px] text-ink-2">{t.quorumRuleText}. {t.quorumReached ? "Кворум достигнут." : "Кворум не достигнут."}</p>
                 <p className="mt-1 text-[13px] text-ink-2">{t.decisionRuleText}.</p>
                 {t.errors.length > 0 && <p className="mt-2 text-[13px] text-bad">{t.errors.join("; ")}</p>}
+                {correction && (
+                  <p className="mt-2 text-[13px] text-ink-2">
+                    Кворум уточнён {fmtDate(correction.at, true)}, {correction.byName}. Протокол не менялся.{" "}
+                    <a className="text-petrol hover:underline" href={`/api/files/${correction.documentVersionId}?inline=1`} target="_blank">Открыть уточнение (PDF)</a>
+                  </p>
+                )}
                 {cycle.protocolVersionId && (
                   <p className="mt-3 text-[13px]">
                     <a className="text-petrol hover:underline" href={`/api/files/${cycle.protocolVersionId}?inline=1`} target="_blank">
@@ -563,6 +577,15 @@ function NextStep(p: {
   }
   if (cycle.state === "closed" && !cycle.finalRoute) {
     const round = chair && kase.currentCycleId === cycle.id ? <NewRoundPanel caseId={kase.id} cycleId={cycle.id} version={cycle.version} nextNumber={p.nextRound} canReuse={!!cycle.draftVersionId} /> : null;
+    if (needsQuorumCorrection(cycle))
+      return chair ? (
+        <div className="space-y-4">
+          <CorrectQuorumPanel caseId={kase.id} cycleId={cycle.id} version={cycle.version} />
+          {round}
+        </div>
+      ) : (
+        <Notice tone="warn" title="Итог уточняется председателем" />
+      );
     if (t?.outcome !== "accepted")
       return (
         <div className="space-y-4">
@@ -633,9 +656,11 @@ function DocTable({ items, cycles }: { items: D["documents"]; cycles: D["cycles"
           {items.map((x) => (
             <tr key={x.v.id}>
               <td className="py-2 pr-4">
-                <a className="text-petrol hover:underline" href={`/api/files/${x.v.id}${x.v.format === "pdf" ? "?inline=1" : ""}`} target={x.v.format === "pdf" ? "_blank" : undefined}>
+                <a className="text-petrol hover:underline" href={`/api/files/${x.v.id}${opensInline(x.v.filename) ? "?inline=1" : ""}`} target={opensInline(x.v.filename) ? "_blank" : undefined}>
                   {x.v.filename ?? x.d.title}
                 </a>
+                {mediaKind(x.v.filename) && <span className="ml-2 text-[12px] text-ink-3">{mediaKind(x.v.filename) === "audio" ? "аудио" : "видео"}</span>}
+                {x.d.sourceNote && <span className="block text-[12.5px] text-ink-3">Получено: {x.d.sourceNote}</span>}
                 {x.d.cycleId && cycles.length > 1 && <span className="ml-2 text-[12px] text-ink-4">цикл {cycles.find((c) => c.id === x.d.cycleId)?.number}</span>}
               </td>
               <td className="py-2 pr-4 tnum">{x.v.version}</td>
@@ -657,6 +682,8 @@ const ACTION: Record<string, string> = {
   "mail.ingest": "Письмо получено и разобрано",
   "case.register": "Обращение зарегистрировано",
   "case.attach": "Письмо приобщено к делу",
+  "material.add": "Материал приложен вручную",
+  "cycle.correct_quorum": "Уточнён расчёт кворума",
   "case.attach_auto": "Письмо приобщено автоматически",
   "case.update_fields": "Изменены сведения обращения",
   "assignment.assign": "Председатель назначил исполнителя",

@@ -1,6 +1,6 @@
 import { Badge, Section, fmtDate } from "@/components/ui";
 import { LiveRefresh } from "@/components/live-refresh";
-import { tally, type DecisionRule, type QuorumRule } from "@/domain/quorum";
+import { quorumRuleProblem, tally, type DecisionRule, type QuorumRule } from "@/domain/quorum";
 import type { VoteChoice } from "@/domain/types";
 
 const CHOICE: Record<string, string> = { for: "За", against: "Против", abstain: "Воздержался" };
@@ -8,7 +8,7 @@ const tone = (c: string) => (c === "for" ? "ok" : c === "against" ? "bad" : "neu
 
 export interface VoteLiveProps {
   title?: React.ReactNode;
-  cycle: { eligibleSnapshot: unknown; quorumRule: unknown; decisionRule: unknown; closesAt: Date | null; broadcastAt: Date | null };
+  cycle: { eligibleSnapshot: unknown; quorumRule: unknown; recused?: unknown; decisionRule: unknown; closesAt: Date | null; broadcastAt: Date | null };
   chairId: string | null;
   votes: { memberId: string; choice: string; castAt: Date }[];
   invitations: { memberId: string; sentAt: Date | null; openedAt: Date | null; deliveryState: string }[];
@@ -26,11 +26,18 @@ export function VoteLive({ title = "Ход голосования", cycle, chair
   const snap = (cycle.eligibleSnapshot as { userId: string; fullName: string }[] | null) ?? [];
   const t = tally({
     eligibleMemberIds: snap.map((m) => m.userId),
+    recusedMemberIds: (cycle.recused as string[] | null) ?? [],
     votes: votes.map((v) => ({ memberId: v.memberId, choice: v.choice as VoteChoice })),
     quorumRule: cycle.quorumRule as QuorumRule,
     decisionRule: cycle.decisionRule as DecisionRule,
     chairMemberId: chairId,
   });
+  const ruleProblem = quorumRuleProblem(cycle.quorumRule as QuorumRule | null, t.composition);
+  const quorum = ruleProblem
+    ? "кворум не рассчитан"
+    : t.quorumReached
+      ? `кворум есть (нужно ${t.quorumRequired}, участвуют ${t.participated})`
+      : `до кворума не хватает ${t.quorumRequired - t.participated} (нужно ${t.quorumRequired})`;
   const nameOf = new Map(snap.map((m) => [m.userId, m.fullName]));
   const inv = new Map(invitations.map((i) => [i.memberId, i]));
   const voted = [...votes].sort((a, b) => b.castAt.getTime() - a.castAt.getTime());
@@ -53,8 +60,9 @@ export function VoteLive({ title = "Ход голосования", cycle, chair
     <Section title={title} aside={<LiveRefresh at={new Date().toISOString()} />}>
       <p className="text-[15px] text-ink tnum">
         Проголосовали <b>{votes.length} из {snap.length}</b>
-        <span className="text-ink-3"> · {t.quorumReached ? "кворум есть" : `до кворума не хватает ${Math.max(t.quorumRequired - t.participated, 0)}`} · {left(cycle.closesAt)}{cycle.closesAt ? ` (до ${fmtDate(cycle.closesAt, true)})` : ""}</span>
+        <span className="text-ink-3"> · {quorum} · {left(cycle.closesAt)}{cycle.closesAt ? ` (до ${fmtDate(cycle.closesAt, true)})` : ""}</span>
       </p>
+      {ruleProblem && <p className="mt-1 text-[13px] text-bad">{ruleProblem} Голоса учитываются, кворум появится после исправления правила.</p>}
       <div className="mt-2 h-2 overflow-hidden rounded-full bg-sunken">
         <div className="h-full bg-petrol" style={{ width: `${snap.length ? (votes.length / snap.length) * 100 : 0}%` }} />
       </div>

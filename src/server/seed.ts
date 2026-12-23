@@ -160,7 +160,7 @@ async function createOrg(_demo: boolean) {
         rkaAddress: "office@advokatura.kz",
         rkaAddressee: "Председателю Республиканской коллегии адвокатов",
         outgoingPrefix: null,
-        quorumRule: { kind: "min_participants", min: 16, composition: 30 },
+        quorumRule: { kind: "more_than_half_of_composition" }, // 16 при составе 30, 15 при составе 29
         // DEC-02: правило решения — из действующего Положения (п. 20): большинство голосов присутствующих,
         // при равенстве голосов решающий голос председателя.
         decisionRule: { kind: "for_more_than_half_of_participants", source: "п. 20 Положения о Комиссии по защите профессиональных прав адвокатов РКА (утв. Республиканской конференцией коллегий адвокатов 19.02.2022)", chairCastingVote: true },

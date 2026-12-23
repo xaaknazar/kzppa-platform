@@ -86,6 +86,45 @@ export function quorumRequired(rule: QuorumRule, composition: number): number {
   }
 }
 
+/** Подходит ли правило к составу; текст причины — для людей. null — подходит. */
+export function quorumRuleProblem(rule: QuorumRule | null | undefined, composition: number): string | null {
+  if (!rule) return "Правило кворума не задано";
+  try {
+    quorumRequired(rule, composition);
+    return null;
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+/**
+ * Уточнение итога закрытого голосования. Нужно в единственном случае: голоса поданы и учтены,
+ * но порог кворума был задан для другого состава, и протокол показал «Решение не определено».
+ * Протокол и его итоги не меняются; уточнение хранится рядом со ссылкой на хеш протокола.
+ */
+export interface TallyCorrection {
+  tally: Tally;
+  quorumRule: QuorumRule;
+  basis: string;
+  by: string;
+  byName: string;
+  at: string;
+  protocolHash: string;
+  documentVersionId: string;
+}
+
+export function needsQuorumCorrection(c: { state?: string; eligibleSnapshot: unknown; quorumRule: unknown; tally: unknown; tallyCorrection?: unknown }): boolean {
+  const t = c.tally as Tally | null;
+  if (!t || c.tallyCorrection || t.outcome !== "undetermined" || !t.arithmeticOk) return false;
+  return quorumRuleProblem(c.quorumRule as QuorumRule | null, t.composition) !== null;
+}
+
+/** Действующий итог цикла: уточнённый, если уточнение оформлено, иначе — по протоколу. */
+export function effectiveTally(c: { tally: unknown; tallyCorrection?: unknown } | null | undefined): Tally | null {
+  if (!c) return null;
+  return ((c.tallyCorrection as TallyCorrection | null)?.tally ?? (c.tally as Tally | null)) || null;
+}
+
 export function describeQuorum(rule: QuorumRule, composition: number): string {
   const n = quorumRequired(rule, composition);
   return `Кворум: не менее ${n} участвовавших при составе ${composition}; воздержавшиеся учитываются как участвовавшие`;

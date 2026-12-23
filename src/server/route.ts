@@ -1,7 +1,7 @@
 import "server-only";
 import { isChairApproved } from "@/domain/policies";
 import type { caseDetail } from "./queries";
-import { OUTCOME_LABEL, type DecisionOutcome } from "@/domain/quorum";
+import { effectiveTally, OUTCOME_LABEL, type DecisionOutcome } from "@/domain/quorum";
 
 /**
  * Маршрут дела по подтверждённому процессу заказчика (раздел 1). Каждый этап
@@ -30,7 +30,7 @@ export function computeRoute(d: Detail, cycleId?: string | null): RouteStep[] {
   const pdfVer = card ? d.documents.find((x) => x.v.id === card.documentVersionId)?.v : undefined;
   const sign = [...d.signs].reverse().find((s) => s.documentVersionId === card?.documentVersionId);
   const pkg = [...d.outgoings].reverse().find((o) => o.kind === "rka_package" && o.cycleId === cyc?.id);
-  const t = cyc?.tally as { outcome: DecisionOutcome; participated: number; composition: number; quorumReached: boolean } | null;
+  const t = effectiveTally(cyc) as { outcome: DecisionOutcome; participated: number; composition: number; quorumReached: boolean } | null;
 
   const steps: RouteStep[] = [];
   const push = (s: RouteStep) => steps.push(s);
@@ -94,7 +94,7 @@ export function computeRoute(d: Detail, cycleId?: string | null): RouteStep[] {
     status: cyc?.protocolHash ? (t?.outcome === "accepted" ? "done" : "blocked") : "pending",
     at: cyc?.closedAt,
     note: t ? `${OUTCOME_LABEL[t.outcome]}; участвовали ${t.participated} из ${t.composition}` : null,
-    blocker: t && t.outcome !== "accepted" ? (t.outcome === "undetermined" ? "Правило определения решения не зафиксировано — укажите его по Положению" : OUTCOME_LABEL[t.outcome]) : null,
+    blocker: t && t.outcome !== "accepted" ? (t.outcome === "undetermined" ? "Итог не определён: проверьте правило кворума и решения" : OUTCOME_LABEL[t.outcome]) : null,
   });
 
   push({

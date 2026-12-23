@@ -1,4 +1,5 @@
 import "server-only";
+import { effectiveTally } from "@/domain/quorum";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db, schema, type Tx } from "@/db/client";
 import { packageHash, idempotencyKey, type PackageSnapshot } from "@/domain/hash";
@@ -115,7 +116,7 @@ export async function prepareRkaPackage(user: SessionUser, input: { cycleId: str
     const chair = (await tx.query.users.findFirst({ where: eq(schema.users.id, cycle.approvedBy!) }))!;
     // Сопроводительное письмо по образцу, утверждённому председателем: итоги голосования, число листов
     // заключения, при необходимости — дополнительный абзац. В РКА уходят PDF письма и PDF заключения.
-    const t = cycle.tally as { composition: number; participated: number; for: number; against: number; abstain: number };
+    const t = effectiveTally(cycle) as { composition: number; participated: number; for: number; against: number; abstain: number };
     const gen = (pdf.generator ?? {}) as { pages?: number; applicantGenitive?: string | null };
     const l2: "ru" | "kk" = lang === "kk" ? "kk" : "ru";
     const policies = (org.policies ?? {}) as { rkaAddresseeKk?: string };

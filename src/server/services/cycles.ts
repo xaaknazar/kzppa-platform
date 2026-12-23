@@ -1,7 +1,7 @@
 import "server-only";
 import { and, ne, asc, desc, eq, inArray, isNull, lte, max, sql } from "drizzle-orm";
 import { db, schema, type Tx } from "@/db/client";
-import { tally, type DecisionRule, type QuorumRule, OUTCOME_LABEL } from "@/domain/quorum";
+import { effectiveTally, needsQuorumCorrection, quorumRuleProblem, tally, type DecisionRule, type QuorumRule, type TallyCorrection, OUTCOME_LABEL } from "@/domain/quorum";
 import { assertTransition, CASE, DOC_VERSION } from "@/domain/states";
 import { formatBase, formatOutgoing } from "@/domain/numbering";
 import { qrManifestHash, sha256Hex, type QrManifest } from "@/domain/hash";
@@ -12,7 +12,7 @@ import { CommandError, expectVersion, runCommand } from "../command";
 import { putImmutable, readBlob } from "../storage";
 import type { SessionUser } from "../auth";
 import { env } from "../env";
-import { buildProtocolPdf } from "../docs/protocol-pdf";
+import { buildProtocolPdf, buildQuorumCorrectionPdf } from "../docs/protocol-pdf";
 import { buildFinalConclusionPdf } from "../docs/conclusion-pdf";
 import { qrPngBytes, verificationUrl } from "../docs/qr";
 import { applicantFromSub, buildConclusionTpl4Docx, displayNumber } from "../docs/conclusion-tpl4";
@@ -113,6 +113,8 @@ export async function openVoting(user: SessionUser, input: { cycleId: string; cl
       .where(and(eq(schema.orgRoles.organizationId, orgId), eq(schema.orgRoles.role, "member"), eq(schema.users.status, "active"), eq(schema.users.votingRight, true)))
       .orderBy(asc(schema.users.fullName));
     if (!members.length) throw new CommandError("Состав комиссии пуст");
+    const ruleProblem = quorumRuleProblem(org?.quorumRule as QuorumRule | null, members.length);
+    if (ruleProblem) throw new CommandError(`Голосование не открыто: ${ruleProblem} Исправьте правило в «Администрирование → Общие настройки».`);
     const chairId = members.some((m) => m.id === user.id) ? user.id : kase.chairId;
     if (testFirst && !members.some((m) => m.id === chairId)) throw new CommandError("Председатель не входит в состав с правом голоса — проверочное письмо отправить некому. Выберите «Сразу разослать всем».");
     const draft = await tx.query.documentVersions.findFirst({ where: eq(schema.documentVersions.id, cycle.draftVersionId) });
@@ -341,6 +343,60 @@ async function closeVotingTx(tx: Tx, actor: Actor, orgId: string, cycleId: strin
 }
 
 /**
+ * Уточнение расчёта кворума по закрытому голосованию — решение председателя.
+ * Голоса, состав и протокол не меняются: по тем же голосам применяется действующее правило кворума,
+ * результат оформляется отдельным актом со ссылкой на хеш протокола.
+ */
+export async function correctQuorum(user: SessionUser, input: { cycleId: string; basis: string; expectedVersion: number }) {
+  const c0 = await db.query.cycles.findFirst({ where: eq(schema.cycles.id, input.cycleId) });
+  return runCommand({ name: "cycle.correct_quorum", user, permission: { action: "conclusion.finalize", caseId: c0?.caseId } }, async ({ tx, actor, orgId }) => {
+    const { cycle, kase } = await loadCycle(tx, input.cycleId, orgId);
+    expectVersion(cycle.version, input.expectedVersion);
+    if (cycle.state !== "closed" || !cycle.protocolHash) throw new CommandError("Уточнение оформляется только по закрытому голосованию с протоколом");
+    if (cycle.finalRoute) throw new CommandError("По этому циклу решение уже принято в работу");
+    if (!needsQuorumCorrection(cycle)) throw new CommandError("Уточнение не требуется: правило кворума применялось к составу этого голосования");
+    const basis = input.basis.trim();
+    if (basis.length < 10) throw new CommandError("Укажите основание уточнения");
+    const org = await tx.query.organizations.findFirst({ where: eq(schema.organizations.id, orgId) });
+    const rule = org!.quorumRule as QuorumRule;
+    const snap = (cycle.eligibleSnapshot as { userId: string }[]) ?? [];
+    const problem = quorumRuleProblem(rule, snap.length);
+    if (problem) throw new CommandError(problem);
+    const votes = await tx.query.votes.findMany({ where: eq(schema.votes.cycleId, cycle.id) });
+    const t = tally({
+      eligibleMemberIds: snap.map((m) => m.userId),
+      recusedMemberIds: (cycle.recused as string[]) ?? [],
+      votes: votes.map((v) => ({ memberId: v.memberId, choice: v.choice as VoteChoice })),
+      quorumRule: rule,
+      decisionRule: cycle.decisionRule as DecisionRule,
+      chairMemberId: kase.chairId,
+    });
+    const at = new Date();
+    const pdf = await buildQuorumCorrectionPdf({
+      commissionName: org!.name,
+      caseNumber: formatBase(kase.number),
+      cycleNumber: cycle.number,
+      applicant: kase.applicant,
+      chairFullName: user.fullName,
+      protocolHash: cycle.protocolHash,
+      closedAt: cycle.closedAt!,
+      at,
+      basis,
+      oldProblem: quorumRuleProblem(cycle.quorumRule as QuorumRule, snap.length)!,
+      tally: t,
+    });
+    const blob = await putImmutable(orgId, pdf, "application/pdf", undefined, tx);
+    const title = `Уточнение расчёта кворума, дело №${formatBase(kase.number)}, цикл ${cycle.number}`;
+    const [doc] = await tx.insert(schema.documents).values({ organizationId: orgId, caseId: kase.id, cycleId: cycle.id, category: "protocol", title, lang: "ru", area: "root" }).returning();
+    const [ver] = await tx.insert(schema.documentVersions).values({ organizationId: orgId, documentId: doc.id, version: 1, state: "approved", blobId: blob.id, sha256: blob.sha256, size: blob.size, format: "pdf", filename: `${title}.pdf`, authorId: user.id, generator: { kind: "quorum_correction" } }).returning();
+    const correction: TallyCorrection = { tally: t, quorumRule: rule, basis, by: user.id, byName: user.fullName, at: at.toISOString(), protocolHash: cycle.protocolHash, documentVersionId: ver.id };
+    await tx.update(schema.cycles).set({ tallyCorrection: correction, version: cycle.version + 1 }).where(eq(schema.cycles.id, cycle.id));
+    await audit(tx, { orgId, actor, action: "cycle.correct_quorum", objectType: "cycle", objectId: cycle.id, caseId: kase.id, basis, before: { tally: cycle.tally, quorumRule: cycle.quorumRule }, after: { tally: t, quorumRule: rule, protocolHash: cycle.protocolHash, act: blob.sha256 } });
+    return { outcome: t.outcome, label: OUTCOME_LABEL[t.outcome] };
+  });
+}
+
+/**
  * FLOW-08: два маршрута. «Принять без изменений как финал» — та же проверенная версия
  * без повторной отправки файла. «Запросить доработку» — поручение исполнителю на финализацию.
  */
@@ -350,7 +406,7 @@ export async function chooseFinalRoute(user: SessionUser, input: { cycleId: stri
     const { cycle, kase } = await loadCycle(tx, input.cycleId, orgId);
     expectVersion(cycle.version, input.expectedVersion);
     if (cycle.state !== "closed") throw new CommandError("Сначала завершите голосование и сформируйте протокол");
-    const t = cycle.tally as { outcome: string } | null;
+    const t = effectiveTally(cycle);
     if (input.route === "as_is") {
       if (t?.outcome !== "accepted") throw new CommandError("Принять без изменений можно только при принятом решении по протоколу");
       await tx.update(schema.cycles).set({ finalRoute: "as_is", finalVersionId: cycle.draftVersionId, version: cycle.version + 1 }).where(eq(schema.cycles.id, cycle.id));
@@ -376,7 +432,7 @@ export async function approveFinal(user: SessionUser, input: { cycleId: string; 
       if (input.versionId === cycle.draftVersionId) throw new CommandError("Ожидается доработанная редакция от исполнителя");
       if (!input.conformityNote || input.conformityNote.trim().length < 5) throw new CommandError("Отметьте, как учтены замечания: нельзя приписать новой редакции одобрение старой без проверки (FLOW-14)");
     }
-    const t = cycle.tally as { outcome: string } | null;
+    const t = effectiveTally(cycle);
     if (t?.outcome !== "accepted") throw new CommandError("Утверждение возможно только при принятом решении");
     // Номер заключения: основа номера дела + индекс по числу ранее утверждённых заключений дела.
     const approvedBefore = (await tx.query.cycles.findMany({ where: and(eq(schema.cycles.caseId, kase.id)) })).filter((c) => c.conclusionNumber && c.id !== cycle.id).length;
@@ -413,7 +469,7 @@ export async function prepareSignablePdf(user: SessionUser, input: { cycleId: st
     if (fmt !== "pdf" && fmt !== "docx") throw new CommandError("Для подготовки PDF нужен файл Word (DOCX) или PDF");
     const exec = kase.executorId ? await tx.query.users.findFirst({ where: eq(schema.users.id, kase.executorId) }) : null;
     const chair = await tx.query.users.findFirst({ where: eq(schema.users.id, cycle.approvedBy!) });
-    const t = cycle.tally as ReturnType<typeof tally>;
+    const t = effectiveTally(cycle)!;
     // Режим без ЭЦП: утверждение председателем в платформе делает заключение окончательным.
     const org = await tx.query.organizations.findFirst({ where: eq(schema.organizations.id, orgId) });
     const approvedWithoutEds = signatureMode(org?.policies) === "chair_approval";
